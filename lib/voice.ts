@@ -59,7 +59,7 @@ export async function synthesizeAzure(o: { region: string; voice: string; text: 
   try {
     const res = await fetch(`https://${o.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
       method: 'POST', signal: AbortSignal.timeout(o.timeoutMs ?? 3_000),
-      headers: { 'Ocp-Apim-Subscription-Key': o.apiKey, 'content-type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'user-agent': 'glorygain-assistant' },
+      headers: { 'Ocp-Apim-Subscription-Key': o.apiKey, 'content-type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'user-agent': 'gracious-site-assistant' },
       body: ssml,
     })
     if (!res.ok) await failFrom('tts', 'azure', res, o.apiKey)

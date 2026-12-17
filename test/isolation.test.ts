@@ -15,7 +15,7 @@ function reset(site: string, extra: Record<string, string> = {}) { baseEnv({ SIT
 beforeEach(() => { kv.clear(); state.kvDown = false; installFetchMock(); _resetLimits(); reset('checkoutchamp') })
 
 test('no SITE_ID or an unknown one: the widget is refused instead of answering as some other site', async () => {
-  for (const id of ['', 'glorygain', '__proto__', 'constructor']) {
+  for (const id of ['', 'unknown-site', '__proto__', 'constructor']) {
     reset(id)
     const c = await config(new Request(`https://a.vercel.app/api/widget/${KEY}/config`, { headers: { origin: `https://${CC}` } }), ctx)
     assert.equal(c.status, 503, `SITE_ID="${id}"`)

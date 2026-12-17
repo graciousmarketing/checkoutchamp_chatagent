@@ -177,7 +177,7 @@ test("other websites are refused; the config carries the shared Gracious Marketi
   assert.equal(cfg.logoUrl, 'https://assistant.vercel.app/brand/gm-mark.svg'); assert.equal(cfg.logoFallbackUrl, cfg.logoUrl); assert.equal(cfg.iconUrls.visualizer, cfg.logoUrl)
   assert.equal(cfg.logoTint, ''); assert.equal(cfg.logoFilter, ''); assert.equal(cfg.launcherBg, '#111B27')
   assert.equal(cfg.voiceAnimation, 'volt'); assert.equal(cfg.voiceDiscColor, 'none')
-  assert.ok(!/glorygain|FED402/i.test(body), 'nothing left from the original brand')
+  assert.ok(!/FED402|Playfair|Montserrat/i.test(body), 'nothing left from the original brand')
   for (const secret of ['sk-ant-test-key', 'el_test_key', 'az_test_key', 'x'.repeat(40)]) assert.ok(!body.includes(secret))
 })
 
