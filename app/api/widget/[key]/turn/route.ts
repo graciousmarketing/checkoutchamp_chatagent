@@ -2,8 +2,8 @@ import { EmptyInputError, MissingKeyError, SttUnavailableError, runTurn, runTurn
 import { ProviderError } from '@/lib/errors'
 import { createContactToken } from '@/lib/contact-token'
 import { settings } from '@/lib/config'
-import { clientIp, corsHeaders, gate, jsonError, knowledge, preflight, rateLimited } from '@/lib/guard'
-import { toolsFor } from '@/lib/tools'
+import { corsHeaders, gate, jsonError, preflight, rateLimited } from '@/lib/guard'
+import { agentKnowledge } from '@/lib/knowledge'
 
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
@@ -45,8 +45,9 @@ export async function POST(req: Request, { params }: Ctx) {
   if (text.trim() && !audio && !s.chatEnabled) return jsonError(403, 'chat_not_in_plan', 'Chat is not enabled.', origin)
   if (audio && (audio.size > MAX_AUDIO || !/^(audio|video)\//.test(audio.type))) return jsonError(400, 'bad_audio', 'Unsupported or oversized recording.', origin)
   if (!text.trim() && !audio) return jsonError(400, 'bad_request', 'Send audio or text.', origin)
-  const input = { text, audio, history: f.history, mode: f.mode === 'voice' ? ('voice' as const) : ('text' as const), speak: f.speak !== '0', tools: toolsFor(clientIp(req)) }
-  const reference = await knowledge()
+  const input = { text, audio, history: f.history, mode: f.mode === 'voice' ? ('voice' as const) : ('text' as const), speak: f.speak !== '0' }
+  let k: Awaited<ReturnType<typeof agentKnowledge>>
+  try { k = await agentKnowledge('live') } catch (err) { console.error('[turn] knowledge unavailable:', (err as Error).message); return jsonError(503, 'knowledge_unavailable', 'The assistant is unavailable right now. Please try again shortly.', origin) }
 
   if (new URL(req.url).searchParams.get('stream') === '1') {
     const enc = new TextEncoder()
@@ -57,7 +58,7 @@ export async function POST(req: Request, { params }: Ctx) {
           const out = e.t === 'done' && e.contact ? { ...e, contactToken: createContactToken() } : event
           try { controller.enqueue(enc.encode(`${JSON.stringify(out)}\n`)) } catch { /* the visitor left */ }
         }
-        try { await runTurnStream(input, reference, send) } catch (err) { send({ t: 'error', ...describe(err) }) }
+        try { await runTurnStream(input, k, send) } catch (err) { send({ t: 'error', ...describe(err) }) }
         try { controller.close() } catch { /* already closed */ }
       },
     })
@@ -65,7 +66,7 @@ export async function POST(req: Request, { params }: Ctx) {
   }
 
   try {
-    const r = await runTurn(input, reference)
+    const r = await runTurn(input, k)
     return new Response(new Uint8Array(r.audio), {
       headers: {
         ...corsHeaders(origin), 'Content-Type': r.mime, 'Cache-Control': 'no-store',

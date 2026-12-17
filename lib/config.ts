@@ -1,13 +1,13 @@
-import { BRAND, HQ_LOGO_URL } from './brand-icon'
+import { BRAND, BRAND_THEME } from './brand'
 import { tintFilter } from './css-tint'
-import { AUTO_AGENT_PROMPT, ORDER_RULES_EMAIL, ORDER_RULES_NUMBER } from './default-prompt'
+import { currentSite } from './site'
 
 const env = (k: string, d = '') => (process.env[k] ?? '').trim() || d
 const bool = (k: string, d = true) => { const v = env(k).toLowerCase(); return v === '' ? d : !['false', '0', 'no', 'off'].includes(v) }
 const num = (k: string, d: number) => { const n = Number(env(k)); return Number.isFinite(n) && n > 0 ? n : d }
 
 export const WIDGET_PHRASES = {
-  confirmation: 'Thank you! Your request has been sent to our support team. We will be in touch soon.',
+  confirmation: 'Thank you! Your request has been sent to our team. We will be in touch soon.',
   declined: 'No problem. Feel free to keep talking.',
 } as const
 export type SpeakPhrase = 'greeting' | keyof typeof WIDGET_PHRASES
@@ -15,7 +15,7 @@ export type SpeakPhrase = 'greeting' | keyof typeof WIDGET_PHRASES
 export const VOICE_MODE_INSTRUCTION =
   'The visitor is talking with you out loud in voice mode, and your reply will be spoken. Reply in short, natural spoken sentences. Do not use markdown, lists, links or emojis. ' +
   'Their words come from speech recognition. Spoken email addresses are converted to normal addresses where possible; if an email still looks incomplete or wrong, ' +
-  'read it back spelled out ("j, a, n, e, at gmail dot com") and ask them to confirm, or suggest they type it in the chat box. Order numbers may be heard as "G G 1063" or "hash 1063": use the digits.'
+  'read it back spelled out ("j, a, n, e, at gmail dot com") and ask them to confirm, or suggest they type it in the chat box.'
 
 export function greetingToSpeech(html: string) {
   return html.replace(/<br\s*\/?>/gi, ' ').replace(/<\/(p|div)>/gi, ' ').replace(/<[^>]*>/g, '')
@@ -35,18 +35,13 @@ function voiceProvider(): 'browser' | 'elevenlabs' | 'azure' {
 }
 
 export function settings() {
-  const businessName = env('BUSINESS_NAME', 'GloryGain')
-  const orderEmailRequired = bool('ORDER_EMAIL_REQUIRED', false)
-  const prompt = (env('AGENT_PROMPT') || AUTO_AGENT_PROMPT).replaceAll('{{SUPPORT_EMAIL}}', env('SUPPORT_EMAIL', 'support@glorygain.com'))
-    .replaceAll('{{ORDER_IDENTITY_RULES}}', orderEmailRequired ? ORDER_RULES_EMAIL : ORDER_RULES_NUMBER)
+  const site = currentSite()
   return {
+    site,
     widgetKey: env('WIDGET_KEY'),
-    businessName,
-    prompt,
-    knowledge: env('AGENT_KNOWLEDGE'),
-    knowledgeUrl: env('AGENT_KNOWLEDGE_URL'),
+    businessName: env('BUSINESS_NAME', site.businessName),
     llmModel: env('LLM_MODEL', 'claude-haiku-5-5'),
-    maxTokens: num('LLM_MAX_TOKENS', 300),
+    maxTokens: num('LLM_MAX_TOKENS', 400),
     ttsModel: env('TTS_MODEL', 'eleven_flash_v2_5'),
     sttModel: env('STT_MODEL', 'scribe_v2'),
     sttLanguage: env('STT_LANGUAGE'),
@@ -60,19 +55,11 @@ export function settings() {
     azureVoice: env('AZURE_VOICE', 'en-US-AvaMultilingualNeural'),
     ttsTimeoutMs: Math.min(15000, Math.max(1500, num('TTS_TIMEOUT_MS', 3000))),
     rateLimit: num('RATE_LIMIT_PER_MINUTE', 20),
-    // Shopify (orders + live store knowledge). Secrets are read only on the server.
-    shopDomain: env('SHOPIFY_STORE_DOMAIN').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
-    shopClientId: env('SHOPIFY_CLIENT_ID'),
-    shopClientSecret: env('SHOPIFY_CLIENT_SECRET'),
-    shopAdminToken: env('SHOPIFY_ADMIN_ACCESS_TOKEN'), // only for an older admin-created custom app
-    shopApiVersion: env('SHOPIFY_API_VERSION', '2026-10'),
-    orderLookup: bool('ORDER_LOOKUP_ENABLED'),
-    orderEmailRequired, // false = the order number alone shows status and tracking; the email unlocks items and amounts
-    storeKnowledge: bool('STORE_KNOWLEDGE_ENABLED'),
-    supportEmail: env('SUPPORT_EMAIL', 'support@glorygain.com'),
-    leadMode: env('LEAD_MODE', 'support') === 'sales' ? 'sales' as const : 'support' as const,
-    allowedDomains: env('ALLOWED_DOMAINS').split(/[\s,;]+/).map((d) => d.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/?#]/)[0].replace(/:\d+$/, '')).filter(Boolean),
-    greeting: env('WIDGET_GREETING', "Hi! I'm the GloryGain assistant. Ask me about your order, our supplements, shipping or returns. To check an order, just tell me your order number."),
+    leadMode: (env('LEAD_MODE', site.leadMode) === 'support' ? 'support' : 'sales') as 'sales' | 'support',
+    // The site's own domains, plus any extra hosts (staging, www) listed in ALLOWED_DOMAINS.
+    allowedDomains: [...new Set([...site.embedDomains, ...env('ALLOWED_DOMAINS').split(/[\s,;]+/)]
+      .map((d) => d.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/?#]/)[0].replace(/:\d+$/, '')).filter(Boolean))],
+    greeting: env('WIDGET_GREETING', site.widget.greeting),
     voiceEnabled: bool('VOICE_ENABLED'),
     chatEnabled: bool('CHAT_ENABLED'),
   }
@@ -93,68 +80,71 @@ export function serverSttReady(): boolean {
 
 const hexOrNone = (v: string) => (/^#[0-9a-f]{6}$/i.test(v.trim()) ? v.trim().toUpperCase() : '')
 
-/** baseUrl = this app's public origin, so the default logo resolves on the store's pages too. */
+/** baseUrl = this app's public origin, so the logo resolves on the website's pages too. */
 export function publicConfig(baseUrl = '') {
   const s = settings()
-  const title = env('WIDGET_TITLE', 'GloryGain')
-  const logoBg = env('WIDGET_LOGO_BG_COLOR', '#000000'), logo = env('WIDGET_LOGO_COLOR', BRAND)
-  // The GloryGain icon, high quality (550 x 416, transparent): cropped by Shopify's image server from the store's own logo file,
-  // so it is always the original artwork. If it cannot load, the widget falls back to the small copy hosted with this app.
-  const logoFallbackUrl = `${env('PUBLIC_APP_URL', baseUrl).replace(/\/+$/, '')}/brand/glorygain-icon.webp`
-  const logoUrl = env('WIDGET_LOGO_URL', HQ_LOGO_URL)
+  const w = s.site.widget, T = BRAND_THEME
+  const title = env('WIDGET_TITLE', w.title)
+  const origin = env('PUBLIC_APP_URL', baseUrl).replace(/\/+$/, '')
+  const logoFallbackUrl = `${origin}${BRAND.logoPath}`
+  const logoUrl = env('WIDGET_LOGO_URL', logoFallbackUrl)
+  const tint = hexOrNone(env('WIDGET_LOGO_TINT', T.logoTint))
   return {
     title,
     agentName: env('WIDGET_AGENT_NAME') || agentName(title),
-    subtitle: env('WIDGET_SUBTITLE', 'Customer support'),
+    subtitle: env('WIDGET_SUBTITLE', w.subtitle),
     greeting: s.greeting,
     guideText: env('WIDGET_GUIDE_TEXT', 'Would you like to converse in<br>Chat or Voice mode?'),
-    accent: env('WIDGET_ACCENT_COLOR', BRAND),
+    accent: env('WIDGET_ACCENT_COLOR', T.accent),
     position: env('WIDGET_POSITION', 'right') === 'left' ? 'left' : 'right',
-    font: env('WIDGET_FONT', 'Montserrat'),
-    headingFont: env('WIDGET_HEADING_FONT', 'Playfair Display'),
-    subFont: env('WIDGET_SUBTITLE_FONT', 'Montserrat'),
-    titleCase: env('WIDGET_TITLE_CASE', 'none') === 'uppercase' ? 'uppercase' : 'none',
-    titleColor: env('WIDGET_TITLE_COLOR', BRAND),
-    topbarColor: env('WIDGET_TOPBAR_COLOR', '#000000'),
-    userBubbleColor: env('WIDGET_USER_BUBBLE_COLOR', '#EFEFEF'),
-    assistantBubbleColor: env('WIDGET_ASSISTANT_BUBBLE_COLOR', '#DADADA'),
-    textColor: env('WIDGET_TEXT_COLOR', '#1A1A1A'),
-    logoUrl: logoUrl,
+    font: env('WIDGET_FONT', T.font),
+    headingFont: env('WIDGET_HEADING_FONT', T.headingFont),
+    subFont: env('WIDGET_SUBTITLE_FONT', T.subFont),
+    titleCase: env('WIDGET_TITLE_CASE', T.titleCase) === 'uppercase' ? 'uppercase' : 'none',
+    titleColor: env('WIDGET_TITLE_COLOR', T.titleColor),
+    topbarColor: env('WIDGET_TOPBAR_COLOR', T.topbarColor),
+    userBubbleColor: env('WIDGET_USER_BUBBLE_COLOR', T.userBubbleColor),
+    assistantBubbleColor: env('WIDGET_ASSISTANT_BUBBLE_COLOR', T.assistantBubbleColor),
+    textColor: env('WIDGET_TEXT_COLOR', T.textColor),
+    logoUrl,
     logoFallbackUrl,
     logoPlain: true, // the logo is shown exactly as provided: transparent, uncropped, no tile behind it
-    poweredByName: env('WIDGET_POWERED_BY_NAME', 'GloryGain'),
-    contactTeam: env('WIDGET_CONTACT_TEAM', 'the GloryGain team'),
-    // Voice screen animation: volt = ring of bars that moves with the voice around the GloryGain icon; classic = the original
+    poweredByName: env('WIDGET_POWERED_BY_NAME', BRAND.name),
+    poweredByUrl: env('WIDGET_POWERED_BY_URL', s.site.siteUrl),
+    contactTeam: env('WIDGET_CONTACT_TEAM', w.contactTeam),
+    // Voice screen: ring of bars that moves with the voice around the logo, on a gradient stage, in gradient colours
     voiceAnimation: env('WIDGET_VOICE_ANIMATION', 'volt') === 'classic' ? 'classic' : 'volt',
-    voiceStageColor: env('WIDGET_VOICE_STAGE_COLOR', '#000000'),
-    voiceRingColor: env('WIDGET_VOICE_RING_COLOR', BRAND),
-    voiceRingSolid: env('WIDGET_VOICE_RING_STYLE', 'solid') !== 'soft', // solid = bars in exactly this colour; soft = translucent bars with a glow
-    voiceDiscColor: env('WIDGET_VOICE_DISC_COLOR', 'none'), // none = no disc: the logo sits in the ring on its own
-    voiceLogoColor: env('WIDGET_VOICE_LOGO_COLOR', BRAND),
-    subtitleColor: env('WIDGET_SUBTITLE_COLOR', '#FFFFFF'),
-    subtitleSize: num('WIDGET_SUBTITLE_FONT_SIZE', 14), // px
-    subtitleGap: Number.isFinite(Number(env('WIDGET_SUBTITLE_GAP', '4'))) ? Number(env('WIDGET_SUBTITLE_GAP', '4')) : 4, // px above the subtitle
-    startBgColor: env('WIDGET_START_BG_COLOR', '#FFFFFF'), // the Chat / Voice start screen
+    voiceStageColor: env('WIDGET_VOICE_STAGE_COLOR', T.voiceStageColor),
+    voiceStageColor2: hexOrNone(env('WIDGET_VOICE_STAGE_COLOR_2', T.voiceStageColor2)), // none = a flat stage
+    voiceRingColor: env('WIDGET_VOICE_RING_COLOR', T.voiceRingColor),
+    voiceRingColor2: hexOrNone(env('WIDGET_VOICE_RING_COLOR_2', T.voiceRingColor2)),    // none = a single-colour ring
+    voiceRingSolid: env('WIDGET_VOICE_RING_STYLE', 'solid') !== 'soft', // solid = bars in exactly these colours; soft = translucent bars with a glow
+    voiceDiscColor: env('WIDGET_VOICE_DISC_COLOR', T.voiceDiscColor), // none = no disc: the logo sits in the ring on its own
+    voiceLogoColor: env('WIDGET_VOICE_LOGO_COLOR', BRAND.orange),
+    subtitleColor: env('WIDGET_SUBTITLE_COLOR', T.subtitleColor),
+    subtitleSize: num('WIDGET_SUBTITLE_FONT_SIZE', 13), // px
+    subtitleGap: Number.isFinite(Number(env('WIDGET_SUBTITLE_GAP', '2'))) ? Number(env('WIDGET_SUBTITLE_GAP', '2')) : 2, // px above the subtitle
+    startBgColor: env('WIDGET_START_BG_COLOR', T.startBgColor), // the Chat / Voice start screen
     // The launcher: the logo on a solid tile (none = the logo on its own), and the logo painted in one colour (none = as uploaded)
-    launcherBg: hexOrNone(env('WIDGET_LAUNCHER_BG_COLOR', '#000000')),
-    logoTint: hexOrNone(env('WIDGET_LOGO_TINT', BRAND)),
-    logoFilter: tintFilter(hexOrNone(env('WIDGET_LOGO_TINT', BRAND))),
-    sendButtonColor: env('WIDGET_SEND_BUTTON_COLOR', '#1A1A1A'),
-    bubbleShadow: env('WIDGET_BUBBLE_SHADOW', 'off') === 'on',
-    closeButtonColor: env('WIDGET_CLOSE_BUTTON_COLOR', BRAND), // solid background of the launcher's close (X) state
-    voiceIconPath: env('WIDGET_VOICE_ICON_PATH', ''), // empty = the logo image (WIDGET_LOGO_URL) is shown in the ring
-    poweredByUrl: env('WIDGET_POWERED_BY_URL', 'https://glorygain.com'),
+    launcherBg: hexOrNone(env('WIDGET_LAUNCHER_BG_COLOR', T.launcherBg)),
+    logoTint: tint,
+    logoFilter: tintFilter(tint),
+    sendButtonColor: env('WIDGET_SEND_BUTTON_COLOR', T.sendButtonColor),
+    bubbleShadow: env('WIDGET_BUBBLE_SHADOW', T.bubbleShadow) === 'on',
+    closeButtonColor: env('WIDGET_CLOSE_BUTTON_COLOR', T.closeButtonColor), // solid background of the launcher's close (X) state
+    voiceIconPath: env('WIDGET_VOICE_ICON_PATH', ''), // empty = the logo image is shown in the ring
     iconUrls: { visualizer: logoUrl },
     animation: { codeVersion: '' },
-    starterIconColor: '', dictateIconColor: env('WIDGET_MIC_COLOR', '#000000'), voiceStatusColor: '', voiceFootColor: '', startFootColor: '', chatFootColor: '',
-    logoColor: logo, logoBgColor: logoBg, chatIconColor: '', voiceIconColor: '', sendIconColor: env('WIDGET_SEND_ICON_COLOR', BRAND), inputColor: '',
-    popupText: env('WIDGET_POPUP_TEXT', "We're here to help. | What are your questions?"), // | starts a new line (first line bold)
+    starterIconColor: '', dictateIconColor: env('WIDGET_MIC_COLOR', T.micColor), voiceStatusColor: '', voiceFootColor: '', startFootColor: '', chatFootColor: '',
+    logoColor: env('WIDGET_LOGO_COLOR', T.logoColor), logoBgColor: env('WIDGET_LOGO_BG_COLOR', T.logoBgColor), chatIconColor: '', voiceIconColor: '',
+    sendIconColor: env('WIDGET_SEND_ICON_COLOR', T.sendIconColor), inputColor: '',
+    popupText: env('WIDGET_POPUP_TEXT', w.popupText), // | starts a new line (first line bold)
     startTitle: env('WIDGET_START_TITLE', 'Hello!'),
-    startLead: env('WIDGET_START_LEAD', "I'm your GloryGain assistant, how can I help?"),
+    startLead: env('WIDGET_START_LEAD', w.startLead),
     fallbackVoice: env('WIDGET_BROWSER_VOICE', 'auto'), // auto | female|en-US | male|en-US | a voice name
     retentionHours: 24,
     messageFontSize: num('WIDGET_MESSAGE_FONT_SIZE', 14),
-    topbarFontSize: num('WIDGET_TITLE_FONT_SIZE', 28),
+    topbarFontSize: num('WIDGET_TITLE_FONT_SIZE', 20),
     iconSize: 34,
     language: s.sttLanguage,
     voiceEnabled: s.voiceEnabled,

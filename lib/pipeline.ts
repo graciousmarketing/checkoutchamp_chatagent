@@ -10,6 +10,8 @@ import { normalizeSpokenEmails } from './spoken-email'
 /** Audio sent for transcription while the server has no speech-to-text (free browser-voice setup). */
 export class SttUnavailableError extends Error { constructor() { super('server speech-to-text is off') } }
 import { settings, VOICE_MODE_INSTRUCTION } from './config'
+import type { AgentKnowledge } from './knowledge'
+import { basePrompt } from './prompt'
 
 export class EmptyInputError extends Error {}
 export class MissingKeyError extends Error { constructor(readonly provider: string) { super(`missing ${provider} key`) } }
@@ -23,11 +25,11 @@ const key = (provider: 'anthropic' | 'elevenlabs') => {
   return v
 }
 
-function systemPrompt(mode?: string) {
+export function systemPrompt(mode: string | undefined, instructions: string) {
   const s = settings()
-  const base = s.prompt.trim().replaceAll('{{BUSINESS_NAME}}', s.businessName)
+  const base = basePrompt(s.site, s.businessName, instructions)
   const rules = LEAD_MODE() === 'support' ? SUPPORT_CONTACT_RULES_PROMPT : CONTACT_RULES_PROMPT
-  const today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: process.env.STORE_TIMEZONE || 'America/New_York' })
+  const today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: process.env.SITE_TIMEZONE || 'America/New_York' })
   const full = `${base}\n\n${rules}\n\nToday is ${today}.`
   return mode === 'voice' ? `${full}\n\n${VOICE_MODE_INSTRUCTION}` : full
 }
@@ -45,11 +47,11 @@ async function understand(input: TurnInput) {
   return normalizeSpokenEmails(userText, { voice: input.mode === 'voice' }).text
 }
 
-export async function runTurn(input: TurnInput, reference?: string): Promise<TurnResult> {
+export async function runTurn(input: TurnInput, k: AgentKnowledge): Promise<TurnResult> {
   const s = settings()
   const userText = await understand(input)
   const history = sanitizeHistory(input.history)
-  const generated = await complete({ model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference, tools: input.tools?.defs, runTool: input.tools?.run })
+  const generated = await complete({ model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode, k.instructions), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference: k.reference, tools: input.tools?.defs, runTool: input.tools?.run })
   const reply = withContactHandoff(generated, userText, history)
   let audio: Buffer = Buffer.alloc(0), mime = 'application/octet-stream'
   if (input.speak !== false && serverVoiceReady()) {
@@ -64,7 +66,7 @@ export type StreamEvent =
   | { t: 'done'; reply: string; contact: boolean; voice: 'server' | 'browser'; voiceNote: string }
 
 /** Streams the reply sentence by sentence (text + mp3) so speech starts after the first sentence. */
-export async function runTurnStream(input: TurnInput, reference: string | undefined, emit: (e: StreamEvent) => void) {
+export async function runTurnStream(input: TurnInput, k: AgentKnowledge, emit: (e: StreamEvent) => void) {
   const s = settings()
   const userText = await understand(input)
   emit({ t: 'transcript', text: userText })
@@ -92,7 +94,7 @@ export async function runTurnStream(input: TurnInput, reference: string | undefi
   }
   const splitter = new SentenceSplitter()
   const generated = await completeStream(
-    { model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference, tools: input.tools?.defs, runTool: input.tools?.run },
+    { model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode, k.instructions), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference: k.reference, tools: input.tools?.defs, runTool: input.tools?.run },
     (delta) => { for (const c of splitter.push(delta)) speakChunk(c) },
   )
   for (const c of splitter.flush()) speakChunk(c)
