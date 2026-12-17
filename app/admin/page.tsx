@@ -16,7 +16,7 @@ interface HistoryItem { at: string; action: string; kind: string; id: string; la
 interface Doc { site: string; rev: number; updatedAt: string; entries: Entry[]; tests: TestCase[]; history: HistoryItem[] }
 interface TestResult { id: string; pass: boolean; failures: string[]; reply: string; handoff: boolean; mode: 'live' | 'draft'; at: string; ms: number }
 interface SiteInfo { id: string; url: string; name: string; leadMode: string }
-interface Crawl { builtAt: string; pages: Array<{ url: string; title: string; chars: number }>; chars: number; notes: string[] }
+interface Crawl { builtAt: string; changedAt: string; checkedAt: string; pages: Array<{ url: string; title: string; chars: number }>; chars: number; notes: string[] }
 
 const TYPE_LABEL: Record<EntryType, string> = { faq: 'FAQ', instruction: 'Instruction', knowledge: 'Knowledge' }
 const TYPE_PLURAL: Record<EntryType, string> = { faq: 'FAQs', instruction: 'Instructions', knowledge: 'Knowledge' }
@@ -374,13 +374,22 @@ function WebsiteTab({ api, say, siteUrl }: { api: Api; say: (t: string, bad?: bo
     try { const r = await api<{ crawl: Crawl }>('/api/knowledge', {}); setCrawl(r.crawl); setText(null); say(`Read ${r.crawl.pages.length} pages.`) }
     catch (e) { say((e as Error).message, true) } finally { setBusy(false) }
   }
+  const check = async () => {
+    setBusy(true)
+    try {
+      const r = await api<{ changed: boolean; reread: boolean; crawl: Crawl | null }>('/api/knowledge?check=1', {})
+      setCrawl(r.crawl); setText(null)
+      say(r.changed ? `The website changed: read ${r.crawl?.pages.length ?? 0} pages again.` : r.reread ? 'Read the website again; no content changed.' : 'No changes found on the website.')
+    } catch (e) { say((e as Error).message, true) } finally { setBusy(false) }
+  }
   return (
     <section>
-      <div className="intro"><p>The assistant reads <a href={siteUrl} target="_blank" rel="noreferrer">{siteUrl}</a>, and only that site, once a day. Read it again now after you change the website. If a fact is missing below (for example, a page built with JavaScript), add it as a Knowledge entry.</p></div>
+      <div className="intro"><p>The assistant reads <a href={siteUrl} target="_blank" rel="noreferrer">{siteUrl}</a>, and only that site. Every 30 minutes (when people are using the assistant) it quickly checks the sitemap and homepage for changes, and reads the whole site again only when something changed; it also re-reads once a day. This uses no AI credits. Click "Read the website now" to pick up a change immediately. If a fact is missing below (for example, a page built with JavaScript), add it as a Knowledge entry.</p></div>
       <div className="bar">
-        <span className="muted small">{crawl === undefined ? 'Loading...' : crawl ? `Last read ${fmt(crawl.builtAt)} · ${crawl.pages.length} pages · ${crawl.chars.toLocaleString()} characters` : 'Not read yet.'}</span>
+        <span className="muted small">{crawl === undefined ? 'Loading...' : crawl ? `Last read ${fmt(crawl.builtAt)} · last changed ${fmt(crawl.changedAt)} · last checked ${fmt(crawl.checkedAt)} · ${crawl.pages.length} pages · ${crawl.chars.toLocaleString()} characters` : 'Not read yet.'}</span>
         <div className="grow" />
         {crawl && <button className="ghost" onClick={async () => { try { setText(text === null ? await api<string>('/api/knowledge?text=1') : null) } catch (e) { say((e as Error).message, true) } }}>{text === null ? 'Show the text the assistant reads' : 'Hide text'}</button>}
+        {crawl && <button className="ghost" disabled={busy} onClick={check}>Check for changes</button>}
         <button className="primary" disabled={busy} onClick={read}>{busy ? 'Reading the website...' : 'Read the website now'}</button>
       </div>
       {crawl && crawl.notes.length > 0 && <div className="banner"><b>Notes</b><ul>{crawl.notes.map((n) => <li key={n}>{n}</li>)}</ul></div>}

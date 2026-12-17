@@ -26,8 +26,11 @@ function headers(secret: string): Record<string, string> {
     : { 'x-api-key': secret, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }
 }
 function body(req: LlmRequest, messages: ApiMessage[], toolsAllowed: boolean) {
+  // Prompt caching is a prefix match, so the large, stable reference (the website + FAQs) goes FIRST with its own cache
+  // breakpoint: chat and voice, every visitor and every day share it, and repeat reads bill at the cached rate. The short
+  // instructions that differ by mode and date come after it, with a second breakpoint for the rest of the conversation.
   const system = req.reference
-    ? [{ type: 'text', text: req.system }, { type: 'text', text: req.reference, cache_control: { type: 'ephemeral' } }]
+    ? [{ type: 'text', text: req.reference, cache_control: { type: 'ephemeral' } }, { type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }]
     : req.system
   // Current models think before answering by default, and that thinking counts toward max_tokens: with a short reply limit it
   // can use up the whole budget and leave no text ("empty response"). Haiku 5 models can turn thinking off (quicker replies, which

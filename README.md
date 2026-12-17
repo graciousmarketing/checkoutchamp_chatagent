@@ -85,6 +85,13 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<project>.vercel.app/api/he
 - **Test chat.** Talk to the assistant **with drafts** (to check changes before publishing) or **published only** (exactly what visitors get). It shows when the contact form would appear.
 - **Tests.** Each test is a visitor question, with phrases the reply must include (`a | b` = either), phrases it must not include, and whether the contact form must appear. Run one test or all of them, with drafts or published.
 - **Website content.** Shows when the website was last read, which pages, and the exact text. Select **Read the website now** after changing the site. If a page is built with JavaScript and shows little text, add its key facts as Knowledge.
+
+### Keeping the website knowledge current, and AI costs low
+
+- **Reading the website never uses AI credits.** It is plain page downloads.
+- **Change-driven:** every 30 minutes while people use the assistant (`KNOWLEDGE_CHECK_MINUTES`), a quick check reads only the sitemap (its page list and "last modified" dates) and the homepage. The whole site is read again only if something changed. A full re-read also runs once a day as a safety net, and **Check for changes** / **Read the website now** on the admin page do it on demand.
+- **Instant updates (optional):** have the website call `POST https://<project>.vercel.app/api/knowledge` with the header `Authorization: Bearer <CRON_SECRET>` when a page is published (for example a WordPress webhook plugin). Use `?check=1` to re-read only if something changed.
+- **Prompt caching:** the website text and FAQs are sent as one fixed block that is cached by the model, so each repeat question pays about a tenth of the price for it. Because the text only changes when the website changes, the cache stays valid between updates. Chat and voice share the same cached block.
 - **History & backup.** Shows the last 60 changes with **Restore previous**, plus download and import of a backup (JSON).
 
 A good routine: change a draft → test it in the chat → **Run all tests** with drafts → publish.

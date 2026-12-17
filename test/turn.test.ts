@@ -28,10 +28,12 @@ test("chat: streamed answer; the system prompt is this site's, with its seeded F
   const done = (await events(res)).find((e) => e.t === 'done')
   assert.equal(done.reply, 'We build checkout pages and one-click upsells. Would you like to know more?')
   const body = lastLlmBodies[0] as { system: Array<{ text: string }>; tools?: unknown }
-  assert.match(body.system[0].text, /assistant on the website https:\/\/checkoutchamp\.graciousmarketing\.com/)
-  assert.match(body.system[0].text, /Instructions from the team[\s\S]*Pricing questions/)
-  assert.match(body.system[0].text, /Lead capture/)
-  assert.match(body.system[1].text, /FREQUENTLY ASKED QUESTIONS[\s\S]*\(929\) 294-6691/)
+  assert.match(body.system[1].text, /assistant on the website https:\/\/checkoutchamp\.graciousmarketing\.com/)
+  assert.match(body.system[1].text, /Instructions from the team[\s\S]*Pricing questions/)
+  assert.match(body.system[1].text, /Lead capture/)
+  assert.match(body.system[0].text, /FREQUENTLY ASKED QUESTIONS[\s\S]*\(929\) 294-6691/)
+  assert.ok(!/Today is/.test(body.system[0].text), 'the cached reference block holds nothing that changes daily')
+  assert.deepEqual((body.system[0] as { cache_control?: unknown }).cache_control, { type: 'ephemeral' }, 'the reference is cached')
   assert.equal(body.tools, undefined, 'no order tools on a service site')
 })
 

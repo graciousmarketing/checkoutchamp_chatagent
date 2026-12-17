@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { after } from 'next/server'
 import { kvGet, kvSet } from './kv'
 import { currentSite, siteHost, siteKey } from './site'
@@ -8,21 +9,37 @@ import { currentSite, siteHost, siteKey } from './site'
  * Isolation: only pages on this site's own host are ever fetched (from its sitemap, or by following its links). A link,
  * sitemap entry or redirect to any other host, including the other Gracious Marketing site, is dropped.
  *
- * It is rebuilt in the background when older than KNOWLEDGE_REFRESH_MINUTES (default 1440 = daily; Vercel Cron also calls
- * /api/knowledge?refresh=1 daily), and on demand from the admin page. Visitors never wait for it.
+ * Change-driven: every KNOWLEDGE_CHECK_MINUTES (default 30, triggered by visitor activity) a quick check reads only the
+ * sitemap (page list + "last modified" dates) and the homepage, and compares a fingerprint with the saved one. Only when
+ * something changed is the whole site read again. A full re-read also happens when the copy is older than
+ * KNOWLEDGE_REFRESH_MINUTES (default 1440 = daily; Vercel Cron calls /api/knowledge?refresh=1 daily), on demand from the
+ * admin page, or from a "page published" webhook. None of this uses the AI model; visitors never wait for it.
+ * Unchanged content also keeps the model's prompt cache valid, so repeat questions are billed at the cheap cached rate.
  */
 export interface CrawledPage { url: string; title: string; chars: number }
-export interface CrawlResult { site: string; builtAt: string; pages: CrawledPage[]; text: string; notes: string[] }
+export interface CrawlResult {
+  site: string; builtAt: string; pages: CrawledPage[]; text: string; notes: string[]
+  /** fingerprint of the sitemap entries + homepage text, for the quick change check */
+  signature?: string
+  /** when the text last actually changed */
+  changedAt?: string
+}
 
 const MAX_PAGES = () => Math.min(150, Math.max(1, Number(process.env.CRAWL_MAX_PAGES) || 40))
 const PAGE_CHARS = 12_000
 const TOTAL_CHARS = 160_000
 const SKIP_EXT = /\.(?:jpe?g|png|gif|webp|svg|ico|pdf|zip|mp4|mp3|webm|css|js|json|xml|txt|woff2?|ttf)(?:$|\?)/i
 const refreshMs = () => Math.max(30, Number(process.env.KNOWLEDGE_REFRESH_MINUTES) || 1440) * 60_000
+const checkMs = () => Math.max(5, Number(process.env.KNOWLEDGE_CHECK_MINUTES) || 30) * 60_000
+const RELOAD_MS = 60_000   // how long one server instance trusts its in-memory copy before re-reading the shared one
+const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 32)
 const UA = 'Mozilla/5.0 (compatible; SiteAssistantCrawler/1.0)'
 
 let memory: CrawlResult | null = null
+let memoryAt = 0
+let checkedAt = 0
 let building: Promise<CrawlResult | null> | null = null
+let checking: Promise<CheckResult> | null = null
 
 /** Only this site's host, https, no excluded paths. Returns the normalized URL or null. */
 export function allowedUrl(raw: string, base?: string): string | null {
@@ -75,9 +92,10 @@ export function htmlToText(html: string): { title: string; description: string; 
   return { title, description, text, links }
 }
 
-async function sitemapUrls(): Promise<string[]> {
+async function sitemapEntries(): Promise<{ urls: string[]; stamp: string }> {
   const root = currentSite().siteUrl.replace(/\/+$/, '')
   const out = new Set<string>()
+  const stamps: string[] = []
   const queue = [`${root}/sitemap.xml`, `${root}/sitemap_index.xml`, `${root}/wp-sitemap.xml`]
   const seen = new Set<string>()
   while (queue.length && seen.size < 12 && out.size < MAX_PAGES() * 3) {
@@ -88,9 +106,25 @@ async function sitemapUrls(): Promise<string[]> {
     if (!r || !/<(urlset|sitemapindex)\b/i.test(r.body)) continue
     const locs = [...r.body.matchAll(/<loc>\s*(?:<!\[CDATA\[)?([^<\]]+?)(?:\]\]>)?\s*<\/loc>/gi)].map((m) => decode(m[1].trim()))
     if (/<sitemapindex\b/i.test(r.body)) { for (const l of locs) { try { if (new URL(l).host.toLowerCase() === siteHost()) queue.push(l) } catch { /* skip */ } } continue }
+    for (const u of r.body.matchAll(/<url>([\s\S]*?)<\/url>/gi)) {
+      const loc = /<loc>\s*(?:<!\[CDATA\[)?([^<\]]+?)(?:\]\]>)?\s*<\/loc>/i.exec(u[1])
+      const a = loc && allowedUrl(decode(loc[1].trim()))
+      if (a) stamps.push(`${a} ${(/<lastmod>\s*([^<]+?)\s*<\/lastmod>/i.exec(u[1])?.[1] ?? '')}`)
+    }
     for (const l of locs) { const a = allowedUrl(l); if (a) out.add(a) }
   }
-  return [...out]
+  return { urls: [...out], stamp: stamps.sort().join('\n') }
+}
+
+const signatureOf = (stamp: string, homeText: string) => hash(`${stamp}\n---\n${homeText}`)
+
+/** The cheap change check: the sitemap and the homepage only. Null when the site could not be reached. */
+export async function siteSignature(): Promise<string | null> {
+  const { stamp } = await sitemapEntries()
+  const r = await get(allowedUrl(currentSite().siteUrl)!)
+  const homeText = r && /html/i.test(r.type) && allowedUrl(r.finalUrl) ? htmlToText(r.body).text : ''
+  if (!stamp && !homeText) return null
+  return signatureOf(stamp, homeText)
 }
 
 /** Reads the site. Lines that repeat on most pages (menus, footers) are kept once, on the first page. */
@@ -99,7 +133,8 @@ export async function crawlSite(): Promise<CrawlResult> {
   const notes: string[] = []
   const home = allowedUrl(site.siteUrl)!
   const limit = MAX_PAGES()
-  const fromSitemap = await sitemapUrls()
+  const { urls: fromSitemap, stamp } = await sitemapEntries()
+  let homeText = ''
   if (!fromSitemap.length) notes.push('No sitemap found: pages were found by following links from the homepage.')
   const queue = [home, ...(site.crawlStart ?? []).map((u) => allowedUrl(u, site.siteUrl)).filter((u): u is string => !!u), ...fromSitemap]
   const seen = new Set<string>()
@@ -115,6 +150,7 @@ export async function crawlSite(): Promise<CrawlResult> {
       const final = allowedUrl(r.finalUrl)
       if (!final) { notes.push(`Skipped ${url}: it redirects to another site.`); continue }
       const p = htmlToText(r.body)
+      if (url === home) homeText = p.text
       if (!fromSitemap.length) for (const l of p.links) { const a = allowedUrl(l, final); if (a && !seen.has(a) && !queue.includes(a)) queue.push(a) }
       if (pages.length < limit) pages.push({ url: final, title: p.title, description: p.description, lines: p.text.split('\n') })
     }
@@ -138,7 +174,7 @@ export async function crawlSite(): Promise<CrawlResult> {
     list.push({ url: p.url, title: p.title, chars: body.length })
   }
   if (!list.length) notes.push(`Could not read any page from ${site.siteUrl}.`)
-  return { site: site.id, builtAt: new Date().toISOString(), pages: list, text: parts.join('\n\n'), notes: [...new Set(notes)].slice(0, 40) }
+  return { site: site.id, builtAt: new Date().toISOString(), pages: list, text: parts.join('\n\n'), notes: [...new Set(notes)].slice(0, 40), signature: signatureOf(stamp, homeText) }
 }
 
 /** Crawls now and saves the result. Keeps the previous copy if nothing could be read. */
@@ -146,11 +182,13 @@ export async function refreshCrawl(): Promise<CrawlResult | null> {
   if (building) return building
   building = (async () => {
     try {
+      const prev = await savedCrawl()
       const r = await crawlSite()
       if (!r.pages.length) { console.error('[crawl] nothing read; previous copy kept', r.notes); return null }
-      memory = r
+      r.changedAt = prev && prev.text === r.text ? (prev.changedAt ?? prev.builtAt) : r.builtAt
+      memory = r; memoryAt = Date.now(); checkedAt = Date.now()
       await kvSet(siteKey('crawl'), JSON.stringify(r))
-      console.log('[crawl] built', JSON.stringify({ site: r.site, pages: r.pages.length, chars: r.text.length }))
+      console.log('[crawl] built', JSON.stringify({ site: r.site, pages: r.pages.length, chars: r.text.length, changed: r.changedAt === r.builtAt }))
       return r
     } catch (e) { console.error('[crawl] failed:', (e as Error).message); return null }
     finally { building = null }
@@ -158,22 +196,51 @@ export async function refreshCrawl(): Promise<CrawlResult | null> {
   return building
 }
 
+export interface CheckResult { changed: boolean; reread: boolean; crawl: CrawlResult | null }
+
+/** The quick check: re-reads the whole site only when the sitemap or homepage changed since the last read. */
+export async function checkForChanges(): Promise<CheckResult> {
+  if (checking) return checking
+  checking = (async (): Promise<CheckResult> => {
+    try {
+      const saved = await savedCrawl()
+      if (!saved?.signature) { const r = await refreshCrawl(); return { changed: !!r, reread: true, crawl: r ?? saved } }
+      const sig = await siteSignature()
+      checkedAt = Date.now()
+      await kvSet(siteKey('crawl-checked'), String(checkedAt))
+      if (!sig || sig === saved.signature) return { changed: false, reread: false, crawl: saved }   // unreachable: keep what we have
+      const r = await refreshCrawl()
+      return { changed: !!r && r.changedAt === r.builtAt, reread: true, crawl: r ?? saved }
+    } catch (e) { console.error('[crawl] check failed:', (e as Error).message); return { changed: false, reread: false, crawl: memory } }
+    finally { checking = null }
+  })()
+  return checking
+}
+
 /** The saved crawl (never fetches pages itself). A copy belonging to another site is ignored. */
 export async function savedCrawl(): Promise<CrawlResult | null> {
   const id = currentSite().id
-  if (memory && memory.site === id) return memory
+  if (memory && memory.site === id && Date.now() - memoryAt < RELOAD_MS) return memory
   const raw = await kvGet(siteKey('crawl'))
-  if (raw) { try { const r = JSON.parse(raw) as CrawlResult; if (r.site === id) memory = r } catch { /* rebuilt below */ } }
+  if (raw) { try { const r = JSON.parse(raw) as CrawlResult; if (r.site === id) { memory = r; memoryAt = Date.now() } } catch { /* rebuilt below */ } }
+  const checked = Number(await kvGet(siteKey('crawl-checked'))) || 0
+  if (checked > checkedAt) checkedAt = checked
   return memory && memory.site === id ? memory : null
 }
 
-/** For a visitor's turn: the saved crawl, and a rebuild in the background if it is missing or stale. */
+/** When the site was last checked for changes (ms), at least as recent as the last full read. */
+export function lastCheckedAt(c: CrawlResult | null): number { return Math.max(checkedAt, c ? Date.parse(c.builtAt) : 0) }
+
+function background(job: () => Promise<unknown>) { try { after(job) } catch { void job() } }
+
+/** For a visitor's turn: the saved crawl; in the background, a full read if missing or stale, else a quick change check. */
 export async function crawledText(): Promise<string> {
   const r = await savedCrawl()
-  if ((!r || Date.now() - Date.parse(r.builtAt) > refreshMs()) && !building && process.env.NODE_ENV !== 'test') {
-    try { after(() => refreshCrawl()) } catch { void refreshCrawl() }
+  if (process.env.NODE_ENV !== 'test' && !building && !checking) {
+    if (!r || Date.now() - Date.parse(r.builtAt) > refreshMs()) background(refreshCrawl)
+    else if (Date.now() - lastCheckedAt(r) > checkMs()) { checkedAt = Date.now(); background(checkForChanges) }
   }
   return r?.text ?? ''
 }
 
-export function _resetCrawl() { memory = null; building = null }
+export function _resetCrawl() { memory = null; memoryAt = 0; checkedAt = 0; building = null; checking = null }

@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { installFetchMock, baseEnv, withRedis, kv, state, lastLlmBodies, adminReq, ADMIN } from './helpers'
+import { installFetchMock, baseEnv, withRedis, kv, state, lastLlmBodies, adminReq, ADMIN, siteFetches } from './helpers'
 import { GET as training, POST as trainingPost } from '@/app/api/admin/training/route'
 import { POST as chat } from '@/app/api/admin/chat/route'
 import { POST as runTestRoute } from '@/app/api/admin/tests/run/route'
@@ -151,4 +151,32 @@ test('website knowledge: read on demand, listed for the admin, cron-able with CR
     assert.equal((await knowledgeGet(adminReq('/api/knowledge?refresh=1', undefined, 'c'.repeat(20)))).status, 200)
     assert.equal((await knowledgeGet(adminReq('/api/knowledge', undefined, 'c'.repeat(20)))).status, 404, 'the cron secret only refreshes')
   } finally { delete process.env.CRON_SECRET }
+})
+
+test('change-driven reading: the quick check re-reads the site only when its sitemap or homepage changed', async () => {
+  baseEnv({ ADMIN_TOKEN: ADMIN, SITE_ID: 'sales' }); _resetCrawl()
+  state.salesServicesExtra = ''; state.salesServicesLastmod = '2026-01-01'
+  try {
+    const first = await (await knowledgePost(adminReq('/api/knowledge', {}))).json()
+    assert.equal(first.ok, true)
+    const pageFetches = () => siteFetches().filter((u) => /\/services$/.test(u)).length
+    const before = pageFetches()
+
+    // nothing changed: only the sitemap and homepage are fetched, the services page is not read again
+    let c = await (await knowledgePost(adminReq('/api/knowledge?check=1', {}))).json()
+    assert.equal(c.changed, false); assert.equal(c.reread, false)
+    assert.equal(pageFetches(), before, 'no full re-read when nothing changed')
+    assert.equal(c.crawl.builtAt, first.crawl.builtAt)
+
+    // the services page is edited and its sitemap date moves: the site is read again and the new text is picked up
+    state.salesServicesExtra = ' NEW-SERVICE-PPC.'; state.salesServicesLastmod = '2026-12-17'
+    c = await (await knowledgePost(adminReq('/api/knowledge?check=1', {}))).json()
+    assert.equal(c.changed, true); assert.equal(c.reread, true)
+    assert.ok(pageFetches() > before)
+    assert.ok((await agentKnowledge('live')).reference!.includes('NEW-SERVICE-PPC'))
+
+    // the cron secret may run the quick check too (for a "page published" webhook)
+    process.env.CRON_SECRET = 'c'.repeat(20)
+    assert.equal((await knowledgePost(adminReq('/api/knowledge?check=1', {}, 'c'.repeat(20)))).status, 200)
+  } finally { state.salesServicesExtra = ''; state.salesServicesLastmod = '2026-01-01'; delete process.env.CRON_SECRET }
 })

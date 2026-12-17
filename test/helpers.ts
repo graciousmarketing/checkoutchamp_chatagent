@@ -2,7 +2,7 @@
 export type Call = { url: string; init: RequestInit & { body?: unknown } }
 export const calls: Call[] = []
 export const lastLlmBodies: Array<Record<string, unknown>> = []
-export const state = { elevenHang: false, reply: '' as string, kvDown: false }
+export const state = { elevenHang: false, reply: '' as string, kvDown: false, salesServicesExtra: '', salesServicesLastmod: '2026-01-01' }
 export const kv = new Map<string, string>()
 
 export const CC = 'checkoutchamp.graciousmarketing.com'
@@ -27,9 +27,9 @@ const SITE_PAGES: Record<string, Record<string, () => Response>> = {
     '/go-sales': () => page(html('<p>redirected</p>'), `https://${SALES}/`),   // redirects to the other site: must be skipped
   },
   [SALES]: {
-    '/sitemap.xml': () => new Response(`<?xml version="1.0"?><urlset><url><loc>https://${SALES}/</loc></url><url><loc>https://${SALES}/services</loc></url><url><loc>https://${CC}/</loc></url><url><loc>https://evil.example/</loc></url><url><loc>https://${SALES}/logo.png</loc></url></urlset>`, { headers: { 'content-type': 'application/xml' } }),
+    '/sitemap.xml': () => new Response(`<?xml version="1.0"?><urlset><url><loc>https://${SALES}/</loc></url><url><loc>https://${SALES}/services</loc><lastmod>${state.salesServicesLastmod}</lastmod></url><url><loc>https://${CC}/</loc></url><url><loc>https://evil.example/</loc></url><url><loc>https://${SALES}/logo.png</loc></url></urlset>`, { headers: { 'content-type': 'application/xml' } }),
     '/': () => page(html(`<h1>Turn More Traffic into Leads</h1><p>10+ Years Experience. 150+ Projects Delivered. ${CANARY.sales}</p>${PAD}`, 'Gracious Marketing')),
-    '/services': () => page(html(`<h2>SEO</h2><p>Websites, funnels and automation.</p>${PAD}`, 'Services')),
+    '/services': () => page(html(`<h2>SEO</h2><p>Websites, funnels and automation.${state.salesServicesExtra}</p>${PAD}`, 'Services')),
   },
 }
 function page(body: string, finalUrl?: string) {
