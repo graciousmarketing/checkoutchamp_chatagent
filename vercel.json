@@ -1,1 +1,10 @@
-{ "framework": "nextjs", "functions": { "app/api/widget/[key]/turn/route.ts": { "maxDuration": 60 } } }
+{
+  "framework": "nextjs",
+  "functions": {
+    "app/api/widget/[key]/turn/route.ts": { "maxDuration": 60 },
+    "app/api/admin/chat/route.ts": { "maxDuration": 60 },
+    "app/api/admin/tests/run/route.ts": { "maxDuration": 60 },
+    "app/api/knowledge/route.ts": { "maxDuration": 60 }
+  },
+  "crons": [{ "path": "/api/knowledge?refresh=1", "schedule": "17 7 * * *" }]
+}

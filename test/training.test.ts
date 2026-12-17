@@ -1,0 +1,182 @@
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { installFetchMock, baseEnv, withRedis, kv, state, lastLlmBodies, adminReq, ADMIN, siteFetches } from './helpers'
+import { GET as training, POST as trainingPost } from '@/app/api/admin/training/route'
+import { POST as chat } from '@/app/api/admin/chat/route'
+import { POST as runTestRoute } from '@/app/api/admin/tests/run/route'
+import { GET as knowledgeGet, POST as knowledgePost } from '@/app/api/knowledge/route'
+import { _resetRateLimits as _resetLimits } from '@/lib/guard'
+import { _resetCrawl } from '@/lib/crawler'
+import { _resetResults, checkReply } from '@/lib/evaluate'
+import { agentKnowledge } from '@/lib/knowledge'
+import { _resetTraining, type TrainingDoc } from '@/lib/training'
+
+beforeEach(() => { baseEnv({ ADMIN_TOKEN: ADMIN }); installFetchMock(); kv.clear(); state.reply = ''; _resetLimits(); _resetCrawl(); _resetTraining(); _resetResults() })
+
+async function load(): Promise<TrainingDoc> { return (await (await training(adminReq('/api/admin/training'))).json()).doc }
+async function act(body: Record<string, unknown>) {
+  const r = await trainingPost(adminReq('/api/admin/training', body))
+  const j = await r.json()
+  return { status: r.status, doc: j.doc as TrainingDoc, error: j.error as string | undefined }
+}
+
+test('the admin API is invisible without the token', async () => {
+  for (const r of [await training(adminReq('/api/admin/training', undefined, 'wrong-token-wrong-token-wrong')), await training(new Request('https://a/api/admin/training'))]) assert.equal(r.status, 404)
+  delete process.env.ADMIN_TOKEN
+  assert.equal((await training(adminReq('/api/admin/training'))).status, 404, 'no ADMIN_TOKEN set = no admin at all')
+})
+
+test('starts from the site seed, all published', async () => {
+  const doc = await load()
+  assert.equal(doc.site, 'checkoutchamp')
+  assert.equal(doc.entries.length, 4); assert.ok(doc.entries.every((e) => e.live && !e.draft))
+  assert.equal(doc.tests.length, 6)
+})
+
+test('drafts: a new FAQ is used in the test chat but not by visitors until published', async () => {
+  let doc = await load()
+  const r = await act({ action: 'saveDraft', rev: doc.rev, type: 'faq', title: 'Do you offer maintenance?', content: 'Yes, monthly MAINT-PLAN-123 retainers.', tags: 'care, support' })
+  assert.equal(r.status, 200); doc = r.doc
+  const added = doc.entries.find((e) => e.draft?.title === 'Do you offer maintenance?')!
+  assert.deepEqual(added.draft!.tags, ['care', 'support']); assert.equal(added.live, null)
+
+  assert.ok(!(await agentKnowledge('live')).reference!.includes('MAINT-PLAN-123'), 'visitors do not see drafts')
+  assert.ok((await agentKnowledge('draft')).reference!.includes('MAINT-PLAN-123'), 'the test chat does')
+
+  const c = await chat(adminReq('/api/admin/chat', { message: 'Do you offer maintenance?', mode: 'draft' }))
+  assert.equal(c.status, 200)
+  assert.ok(JSON.stringify(lastLlmBodies.at(-1)).includes('MAINT-PLAN-123'))
+
+  doc = (await act({ action: 'publish', rev: doc.rev, id: added.id })).doc
+  assert.ok((await agentKnowledge('live')).reference!.includes('MAINT-PLAN-123'), 'published: visitors get it')
+})
+
+test('editing a published entry keeps the published answer live until the edit is published; discard reverts', async () => {
+  let doc = await load()
+  const faq = doc.entries.find((e) => e.type === 'faq')!
+  doc = (await act({ action: 'saveDraft', rev: doc.rev, id: faq.id, title: faq.live!.title, content: 'Call NEW-NUMBER-555.' })).doc
+  assert.ok((await agentKnowledge('live')).reference!.includes('294-6691'))
+  assert.ok(!(await agentKnowledge('live')).reference!.includes('NEW-NUMBER-555'))
+  assert.ok((await agentKnowledge('draft')).reference!.includes('NEW-NUMBER-555'))
+  doc = (await act({ action: 'discardDraft', rev: doc.rev, id: faq.id })).doc
+  assert.equal(doc.entries.find((e) => e.id === faq.id)!.draft, null)
+})
+
+test('instructions go into the system prompt, FAQs into the reference material', async () => {
+  let doc = await load()
+  doc = (await act({ action: 'saveDraft', rev: doc.rev, type: 'instruction', title: 'Tone', content: 'Always mention RULE-TONE-9.' })).doc
+  await act({ action: 'publish', rev: doc.rev, id: '*' })
+  const k = await agentKnowledge('live')
+  assert.match(k.instructions, /Tone: Always mention RULE-TONE-9\./)
+  assert.ok(!k.reference!.includes('RULE-TONE-9'))
+})
+
+test('two people editing: the second save on an old revision is refused (409), nothing is overwritten', async () => {
+  const doc = await load()
+  assert.equal((await act({ action: 'saveDraft', rev: doc.rev, type: 'faq', title: 'A', content: 'first' })).status, 200)
+  const second = await act({ action: 'saveDraft', rev: doc.rev, type: 'faq', title: 'B', content: 'second' })
+  assert.equal(second.status, 409)
+  const now = await load()
+  assert.ok(now.entries.some((e) => e.draft?.title === 'A') && !now.entries.some((e) => e.draft?.title === 'B'))
+})
+
+test('history: a deleted entry can be restored', async () => {
+  let doc = await load()
+  const e = doc.entries[0]
+  doc = (await act({ action: 'deleteEntry', rev: doc.rev, id: e.id })).doc
+  assert.ok(!doc.entries.some((x) => x.id === e.id))
+  const h = doc.history.find((x) => x.action === 'deleted')!
+  doc = (await act({ action: 'restore', rev: doc.rev, at: h.at, id: h.id })).doc
+  assert.deepEqual(doc.entries.find((x) => x.id === e.id), e)
+})
+
+test('bad input is refused', async () => {
+  const doc = await load()
+  assert.equal((await act({ action: 'saveDraft', rev: doc.rev, type: 'faq', title: '', content: 'x' })).status, 400)
+  assert.equal((await act({ action: 'saveDraft', rev: doc.rev, type: 'script', title: 'x', content: 'x' })).status, 400)
+  assert.equal((await act({ action: 'nope', rev: doc.rev })).status, 400)
+  assert.equal((await act({ action: 'saveTest', rev: doc.rev, question: '  ' })).status, 400)
+})
+
+test("on Vercel without Redis, saving is refused with a clear message; with Redis it is saved under this site's key", async () => {
+  process.env.VERCEL = '1'
+  let doc = await load()
+  const r = await act({ action: 'saveDraft', rev: doc.rev, type: 'faq', title: 'Q', content: 'A' })
+  assert.equal(r.status, 503); assert.match(r.error!, /Upstash Redis/)
+  withRedis(); _resetTraining()
+  doc = await load()
+  assert.equal((await act({ action: 'saveDraft', rev: doc.rev, type: 'faq', title: 'Q', content: 'A' })).status, 200)
+  assert.equal(JSON.parse(kv.get('site:checkoutchamp:training')!).entries.length, 5)
+})
+
+test('backup: export (GET) and import back', async () => {
+  let doc = await load()
+  const backup = structuredClone(doc)
+  doc = (await act({ action: 'deleteTest', rev: doc.rev, id: doc.tests[0].id })).doc
+  assert.equal(doc.tests.length, 5)
+  doc = (await act({ action: 'import', rev: doc.rev, data: backup })).doc
+  assert.equal(doc.tests.length, 6); assert.equal(doc.entries.length, 4)
+})
+
+test('test checks: include (with alternatives), exclude and the contact form', () => {
+  assert.deepEqual(checkReply({ include: ['checkout', 'upsell | bump'], exclude: ['$'], handoff: 'any' }, 'We build Checkout pages and order bumps.'), { pass: true, failures: [], handoff: false })
+  const r = checkReply({ include: ['Konnektive'], exclude: ['$'], handoff: 'yes' }, 'It costs $500.')
+  assert.equal(r.pass, false)
+  assert.deepEqual(r.failures, ['missing "Konnektive"', 'contains "$"', 'expected the contact form'])
+  assert.equal(checkReply({ include: [], exclude: [], handoff: 'no' }, 'Please share your preferred contact details, and our team will follow up.').pass, false)
+})
+
+test('running a test: uses the real pipeline, records the result, and can run against drafts or live', async () => {
+  const doc = await load()
+  const t = doc.tests.find((x) => x.question.includes('Konnektive'))!
+  state.reply = 'Yes, we build Konnektive CRM integrations.'
+  const ok = await (await runTestRoute(adminReq('/api/admin/tests/run', { id: t.id, mode: 'live' }))).json()
+  assert.equal(ok.pass, true); assert.equal(ok.mode, 'live')
+  state.reply = 'We only do Shopify.'
+  const bad = await (await runTestRoute(adminReq('/api/admin/tests/run', { id: t.id, mode: 'draft' }))).json()
+  assert.equal(bad.pass, false); assert.deepEqual(bad.failures, ['missing "Konnektive"'])
+  const all = await (await training(adminReq('/api/admin/training'))).json()
+  assert.equal(all.results[t.id].pass, false, 'the latest result is kept')
+  assert.equal((await runTestRoute(adminReq('/api/admin/tests/run', { id: 'missing', mode: 'live' }))).status, 404)
+})
+
+test('website knowledge: read on demand, listed for the admin, cron-able with CRON_SECRET', async () => {
+  assert.equal((await (await knowledgeGet(adminReq('/api/knowledge'))).json()).crawl, null)
+  const r = await (await knowledgePost(adminReq('/api/knowledge', {}))).json()
+  assert.equal(r.ok, true); assert.equal(r.crawl.pages.length, 4)
+  const text = await (await knowledgeGet(adminReq('/api/knowledge?text=1'))).text()
+  assert.match(text, /=== PAGE: Services/)
+  process.env.CRON_SECRET = 'c'.repeat(20)
+  try {
+    assert.equal((await knowledgeGet(adminReq('/api/knowledge?refresh=1', undefined, 'c'.repeat(20)))).status, 200)
+    assert.equal((await knowledgeGet(adminReq('/api/knowledge', undefined, 'c'.repeat(20)))).status, 404, 'the cron secret only refreshes')
+  } finally { delete process.env.CRON_SECRET }
+})
+
+test('change-driven reading: the quick check re-reads the site only when its sitemap or homepage changed', async () => {
+  baseEnv({ ADMIN_TOKEN: ADMIN, SITE_ID: 'sales' }); _resetCrawl()
+  state.salesServicesExtra = ''; state.salesServicesLastmod = '2026-01-01'
+  try {
+    const first = await (await knowledgePost(adminReq('/api/knowledge', {}))).json()
+    assert.equal(first.ok, true)
+    const pageFetches = () => siteFetches().filter((u) => /\/services$/.test(u)).length
+    const before = pageFetches()
+
+    // nothing changed: only the sitemap and homepage are fetched, the services page is not read again
+    let c = await (await knowledgePost(adminReq('/api/knowledge?check=1', {}))).json()
+    assert.equal(c.changed, false); assert.equal(c.reread, false)
+    assert.equal(pageFetches(), before, 'no full re-read when nothing changed')
+    assert.equal(c.crawl.builtAt, first.crawl.builtAt)
+
+    // the services page is edited and its sitemap date moves: the site is read again and the new text is picked up
+    state.salesServicesExtra = ' NEW-SERVICE-PPC.'; state.salesServicesLastmod = '2026-12-17'
+    c = await (await knowledgePost(adminReq('/api/knowledge?check=1', {}))).json()
+    assert.equal(c.changed, true); assert.equal(c.reread, true)
+    assert.ok(pageFetches() > before)
+    assert.ok((await agentKnowledge('live')).reference!.includes('NEW-SERVICE-PPC'))
+
+    // the cron secret may run the quick check too (for a "page published" webhook)
+    process.env.CRON_SECRET = 'c'.repeat(20)
+    assert.equal((await knowledgePost(adminReq('/api/knowledge?check=1', {}, 'c'.repeat(20)))).status, 200)
+  } finally { state.salesServicesExtra = ''; state.salesServicesLastmod = '2026-01-01'; delete process.env.CRON_SECRET }
+})

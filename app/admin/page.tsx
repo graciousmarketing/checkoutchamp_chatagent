@@ -1,0 +1,515 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+/**
+ * Training page for THIS deployment's site: FAQs, instructions and knowledge (drafts and published), a test chat,
+ * the test suite, the website content the assistant has read, and history / backups.
+ * Signs in with the deployment's ADMIN_TOKEN, kept only in this browser tab (sessionStorage).
+ */
+
+type EntryType = 'faq' | 'instruction' | 'knowledge'
+interface Version { title: string; content: string; tags: string[]; at: string }
+interface Entry { id: string; type: EntryType; createdAt: string; live: Version | null; draft: Version | null }
+interface TestCase { id: string; question: string; include: string[]; exclude: string[]; handoff: 'yes' | 'no' | 'any'; notes: string; updatedAt: string }
+interface HistoryItem { at: string; action: string; kind: string; id: string; label: string; before: unknown }
+interface Doc { site: string; rev: number; updatedAt: string; entries: Entry[]; tests: TestCase[]; history: HistoryItem[] }
+interface TestResult { id: string; pass: boolean; failures: string[]; reply: string; handoff: boolean; mode: 'live' | 'draft'; at: string; ms: number }
+interface SiteInfo { id: string; url: string; name: string; leadMode: string }
+interface Crawl { builtAt: string; changedAt: string; checkedAt: string; pages: Array<{ url: string; title: string; chars: number }>; chars: number; notes: string[] }
+
+const TYPE_LABEL: Record<EntryType, string> = { faq: 'FAQ', instruction: 'Instruction', knowledge: 'Knowledge' }
+const TYPE_PLURAL: Record<EntryType, string> = { faq: 'FAQs', instruction: 'Instructions', knowledge: 'Knowledge' }
+const TYPE_ADD: Record<EntryType, string> = { faq: 'FAQ', instruction: 'instruction', knowledge: 'knowledge' }
+const TYPE_HELP: Record<EntryType, { title: string; content: string; hint: string }> = {
+  faq: { title: 'Question', content: 'Answer', hint: 'A question visitors ask and the exact answer to give. The assistant prefers these answers over anything else.' },
+  instruction: { title: 'Name', content: 'Rule', hint: 'How the assistant should behave: tone, what to avoid, when to offer a call. Rules are followed, not quoted.' },
+  knowledge: { title: 'Topic', content: 'Details', hint: 'Facts the assistant can use: services, process, platforms, policies. Add anything the website does not say clearly.' },
+}
+const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '-')
+const TOKEN_KEY = 'gm-admin-token'
+
+class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
+
+export default function AdminPage() {
+  const [token, setToken] = useState('')
+  const [ready, setReady] = useState(false)
+  const [site, setSite] = useState<SiteInfo | null>(null)
+  const [storage, setStorage] = useState<{ kind: string; canSave: boolean }>({ kind: '', canSave: true })
+  const [doc, setDoc] = useState<Doc | null>(null)
+  const [results, setResults] = useState<Record<string, TestResult>>({})
+  const [tab, setTab] = useState<'knowledge' | 'chat' | 'tests' | 'website' | 'history'>('knowledge')
+  const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const say = useCallback((text: string, bad = false) => { setToast({ text, bad }); window.setTimeout(() => setToast((t) => (t?.text === text ? null : t)), 4200) }, [])
+
+  const api = useCallback(async <T,>(path: string, body?: unknown, tk = token): Promise<T> => {
+    const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${tk}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' })
+    if (r.status === 404 && path.startsWith('/api/admin/training')) throw new ApiError(401, 'That admin token is not right for this site.')
+    const isJson = (r.headers.get('content-type') ?? '').includes('json')
+    const data = isJson ? await r.json() : await r.text()
+    if (!r.ok) throw new ApiError(r.status, (isJson && (data as { error?: string }).error) || `Request failed (${r.status}).`)
+    return data as T
+  }, [token])
+
+  const reload = useCallback(async (tk = token) => {
+    const d = await api<{ site: SiteInfo; storage: string; canSave: boolean; doc: Doc; results: Record<string, TestResult> }>('/api/admin/training', undefined, tk)
+    setSite(d.site); setStorage({ kind: d.storage, canSave: d.canSave }); setDoc(d.doc); setResults(d.results)
+  }, [api, token])
+
+  useEffect(() => {
+    const saved = sessionStorage.getItem(TOKEN_KEY) ?? ''
+    if (!saved) { setReady(true); return }
+    setToken(saved)
+    reload(saved).catch(() => { sessionStorage.removeItem(TOKEN_KEY); setToken('') }).finally(() => setReady(true))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Sends one training change; a conflict reloads the latest version so nothing is overwritten. */
+  const act = useCallback(async (body: Record<string, unknown>, done?: string) => {
+    if (!doc) return false
+    setBusy(true)
+    try {
+      const r = await api<{ doc: Doc }>('/api/admin/training', { ...body, rev: doc.rev })
+      setDoc(r.doc)
+      if (done) say(done)
+      return true
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) await reload().catch(() => {})
+      say((e as Error).message, true)
+      return false
+    } finally { setBusy(false) }
+  }, [api, doc, reload, say])
+
+  if (!ready) return <Shell><div className="center muted">Loading...</div></Shell>
+  if (!site || !doc) return <Shell><Login onLogin={async (tk) => { await reload(tk); sessionStorage.setItem(TOKEN_KEY, tk); setToken(tk) }} /></Shell>
+
+  const drafts = doc.entries.filter((e) => e.draft).length
+  return (
+    <Shell>
+      <header className="top">
+        <div className="brand"><img src="/brand/gm-mark.svg" alt="" width={40} height={30} /><div><div className="brand-name">Assistant training</div><div className="brand-sub">{site.name}</div></div></div>
+        <div className="site-pill" title="This page only ever shows and changes this site's assistant.">
+          <span className="dot" /> {site.id} · <a href={site.url} target="_blank" rel="noreferrer">{site.url.replace(/^https:\/\//, '')}</a>
+        </div>
+        <button className="ghost light" onClick={() => { sessionStorage.removeItem(TOKEN_KEY); setToken(''); setSite(null); setDoc(null) }}>Sign out</button>
+      </header>
+      {!storage.canSave && <div className="banner bad">Changes cannot be saved: this deployment has no Upstash Redis. Add it in Vercel → Storage, then redeploy.</div>}
+      {storage.kind === 'memory' && storage.canSave && <div className="banner">Local mode: changes are kept in memory and lost when the server restarts.</div>}
+      <nav className="tabs">
+        {([['knowledge', `Knowledge${drafts ? ` · ${drafts} draft${drafts > 1 ? 's' : ''}` : ''}`], ['chat', 'Test chat'], ['tests', 'Tests'], ['website', 'Website content'], ['history', 'History & backup']] as const).map(([k, l]) => (
+          <button key={k} className={tab === k ? 'tab on' : 'tab'} onClick={() => setTab(k)}>{l}</button>
+        ))}
+      </nav>
+      <main className="body">
+        {tab === 'knowledge' && <KnowledgeTab doc={doc} act={act} busy={busy} />}
+        {tab === 'chat' && <ChatTab api={api} hasDrafts={drafts > 0} />}
+        {tab === 'tests' && <TestsTab doc={doc} results={results} setResults={setResults} act={act} api={api} busy={busy} hasDrafts={drafts > 0} say={say} />}
+        {tab === 'website' && <WebsiteTab api={api} say={say} siteUrl={site.url} />}
+        {tab === 'history' && <HistoryTab doc={doc} act={act} busy={busy} say={say} />}
+      </main>
+      {toast && <div className={toast.bad ? 'toast bad' : 'toast'} role="status">{toast.text}</div>}
+    </Shell>
+  )
+}
+
+function Login({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
+  const [v, setV] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  return (
+    <form className="login" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { await onLogin(v.trim()) } catch (x) { setErr((x as Error).message) } finally { setBusy(false) } }}>
+      <img src="/brand/gm-mark.svg" alt="" width={64} height={48} />
+      <h1>Assistant training</h1>
+      <p className="muted">Sign in with this deployment&apos;s <code>ADMIN_TOKEN</code>. Each website has its own token and its own training data.</p>
+      <input type="password" autoFocus placeholder="Admin token" value={v} onChange={(e) => setV(e.target.value)} />
+      {err && <div className="err">{err}</div>}
+      <button className="primary" disabled={busy || v.trim().length < 8}>{busy ? 'Checking...' : 'Sign in'}</button>
+    </form>
+  )
+}
+
+/* ------------------------------------------------------------------ knowledge */
+type Act = (body: Record<string, unknown>, done?: string) => Promise<boolean>
+
+function KnowledgeTab({ doc, act, busy }: { doc: Doc; act: Act; busy: boolean }) {
+  const [filter, setFilter] = useState<EntryType | 'all'>('all')
+  const [q, setQ] = useState('')
+  const [editing, setEditing] = useState<{ id?: string; type: EntryType } | null>(null)
+  const list = useMemo(() => doc.entries
+    .filter((e) => filter === 'all' || e.type === filter)
+    .filter((e) => { const v = e.draft ?? e.live; return !q || `${v?.title} ${v?.content} ${v?.tags.join(' ')}`.toLowerCase().includes(q.toLowerCase()) })
+    .sort((a, b) => Number(!!b.draft) - Number(!!a.draft) || ((b.draft ?? b.live)?.at ?? '').localeCompare((a.draft ?? a.live)?.at ?? '')), [doc.entries, filter, q])
+  const drafts = doc.entries.filter((e) => e.draft).length
+  const count = (t: EntryType) => doc.entries.filter((e) => e.type === t).length
+
+  return (
+    <section>
+      <div className="intro">
+        <p>What this site&apos;s assistant knows, on top of the website itself. New entries and changes start as <b>drafts</b>: try them in <i>Test chat</i> or <i>Tests</i>, then <b>publish</b> to make them live for visitors.</p>
+      </div>
+      <div className="bar">
+        <div className="seg">
+          <button className={filter === 'all' ? 'on' : ''} onClick={() => setFilter('all')}>All {doc.entries.length}</button>
+          {(['faq', 'instruction', 'knowledge'] as const).map((t) => <button key={t} className={filter === t ? 'on' : ''} onClick={() => setFilter(t)}>{TYPE_PLURAL[t]} {count(t)}</button>)}
+        </div>
+        <input className="search" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="grow" />
+        <button className="primary" disabled={busy || !drafts} onClick={() => act({ action: 'publish', id: '*' }, `Published ${drafts} draft${drafts > 1 ? 's' : ''}. Visitors get them now.`)}>Publish all drafts{drafts ? ` (${drafts})` : ''}</button>
+      </div>
+      <div className="adds">
+        {(['faq', 'instruction', 'knowledge'] as const).map((t) => <button key={t} className="ghost" onClick={() => setEditing({ type: t })}>+ Add {TYPE_ADD[t]}</button>)}
+      </div>
+      {editing && !editing.id && <EntryEditor type={editing.type} onCancel={() => setEditing(null)} onSave={async (v) => { if (await act({ action: 'saveDraft', type: editing.type, ...v }, 'Saved as a draft.')) setEditing(null) }} busy={busy} />}
+      {!list.length && <div className="empty">Nothing here yet.</div>}
+      <div className="cards">
+        {list.map((e) => {
+          const v = (e.draft ?? e.live)!
+          const status = e.draft && e.live ? 'Published · unpublished changes' : e.draft ? 'Draft' : 'Published'
+          if (editing?.id === e.id) return <EntryEditor key={e.id} type={e.type} initial={v} onCancel={() => setEditing(null)} busy={busy} onSave={async (nv) => { if (await act({ action: 'saveDraft', id: e.id, ...nv }, 'Saved as a draft. Publish it to make it live.')) setEditing(null) }} />
+          return (
+            <article key={e.id} className={`card ${e.draft ? 'is-draft' : ''}`}>
+              <div className="card-head">
+                <span className={`type t-${e.type}`}>{TYPE_LABEL[e.type]}</span>
+                <span className={`status ${e.draft ? 's-draft' : 's-live'}`}>{status}</span>
+                <span className="muted small">{fmt(v.at)}</span>
+              </div>
+              <h3>{v.title}</h3>
+              <p className="content">{v.content}</p>
+              {e.draft && e.live && e.live.content !== e.draft.content && <details className="was"><summary>Published version</summary><b>{e.live.title}</b><p>{e.live.content}</p></details>}
+              {v.tags.length > 0 && <div className="tags">{v.tags.map((t) => <span key={t}>{t}</span>)}</div>}
+              <div className="actions">
+                <button className="ghost" onClick={() => setEditing({ id: e.id, type: e.type })}>Edit</button>
+                {e.draft && <button className="primary sm" disabled={busy} onClick={() => act({ action: 'publish', id: e.id }, 'Published. Visitors get it now.')}>Publish</button>}
+                {e.draft && e.live && <button className="ghost" disabled={busy} onClick={() => act({ action: 'discardDraft', id: e.id }, 'Changes discarded.')}>Discard changes</button>}
+                {e.live && <button className="ghost" disabled={busy} onClick={() => act({ action: 'unpublish', id: e.id }, 'Unpublished: kept as a draft.')}>Unpublish</button>}
+                <button className="ghost danger" disabled={busy} onClick={() => { if (confirm(`Delete "${v.title}"? You can restore it from History.`)) act({ action: 'deleteEntry', id: e.id }, 'Deleted. Restore it from History if needed.') }}>Delete</button>
+              </div>
+            </article>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function EntryEditor({ type, initial, onSave, onCancel, busy }: { type: EntryType; initial?: Version; onSave: (v: { title: string; content: string; tags: string[] }) => void; onCancel: () => void; busy: boolean }) {
+  const [title, setTitle] = useState(initial?.title ?? '')
+  const [content, setContent] = useState(initial?.content ?? '')
+  const [tags, setTags] = useState(initial?.tags.join(', ') ?? '')
+  const h = TYPE_HELP[type]
+  return (
+    <form className="editor" onSubmit={(e) => { e.preventDefault(); onSave({ title, content, tags: tags.split(',').map((t) => t.trim()).filter(Boolean) }) }}>
+      <div className="editor-head"><span className={`type t-${type}`}>{TYPE_LABEL[type]}</span><span className="muted small">{h.hint}</span></div>
+      <label>{h.title}<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={300} autoFocus /></label>
+      <label>{h.content}<textarea value={content} onChange={(e) => setContent(e.target.value)} rows={type === 'knowledge' ? 8 : 4} maxLength={20000} /></label>
+      <label>Tags <span className="muted">(optional, comma separated)</span><input value={tags} onChange={(e) => setTags(e.target.value)} /></label>
+      <div className="actions"><button className="primary" disabled={busy || !title.trim() || !content.trim()}>Save draft</button><button type="button" className="ghost" onClick={onCancel}>Cancel</button></div>
+    </form>
+  )
+}
+
+/* ------------------------------------------------------------------ test chat */
+type Api = <T>(path: string, body?: unknown) => Promise<T>
+
+function ChatTab({ api, hasDrafts }: { api: Api; hasDrafts: boolean }) {
+  const [mode, setMode] = useState<'draft' | 'live'>('draft')
+  const [msgs, setMsgs] = useState<Array<{ role: 'user' | 'assistant'; content: string; handoff?: boolean; error?: boolean }>>([])
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }) }, [msgs])
+  const send = async () => {
+    const t = text.trim(); if (!t || busy) return
+    const history = msgs.filter((m) => !m.error).map(({ role, content }) => ({ role, content }))
+    setMsgs((m) => [...m, { role: 'user', content: t }]); setText(''); setBusy(true)
+    try {
+      const r = await api<{ reply: string; handoff: boolean }>('/api/admin/chat', { message: t, history, mode })
+      setMsgs((m) => [...m, { role: 'assistant', content: r.reply, handoff: r.handoff }])
+    } catch (e) { setMsgs((m) => [...m, { role: 'assistant', content: (e as Error).message, error: true }]) } finally { setBusy(false) }
+  }
+  return (
+    <section className="chat-wrap">
+      <div className="bar">
+        <ModeSwitch mode={mode} setMode={setMode} hasDrafts={hasDrafts} />
+        <div className="grow" />
+        <button className="ghost" onClick={() => setMsgs([])} disabled={!msgs.length}>New conversation</button>
+      </div>
+      <div className="chat">
+        {!msgs.length && <div className="empty">Ask what a visitor would ask. {mode === 'draft' ? 'Drafts are included, so you can check changes before publishing.' : 'Only published knowledge is used: exactly what visitors get.'}</div>}
+        {msgs.map((m, i) => (
+          <div key={i} className={`msg ${m.role} ${m.error ? 'error' : ''}`}>
+            <div className="bubble">{m.content}</div>
+            {m.handoff && <div className="note">The contact form would appear here for the visitor.</div>}
+          </div>
+        ))}
+        {busy && <div className="msg assistant"><div className="bubble typing"><i /><i /><i /></div></div>}
+        <div ref={end} />
+      </div>
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a visitor's question..." maxLength={2000} />
+        <button className="primary" disabled={busy || !text.trim()}>Send</button>
+      </form>
+    </section>
+  )
+}
+
+function ModeSwitch({ mode, setMode, hasDrafts }: { mode: 'draft' | 'live'; setMode: (m: 'draft' | 'live') => void; hasDrafts: boolean }) {
+  return (
+    <div className="seg" title="Drafts: includes unpublished changes. Published: exactly what visitors get.">
+      <button className={mode === 'draft' ? 'on' : ''} onClick={() => setMode('draft')}>With drafts{hasDrafts ? '' : ' (none)'}</button>
+      <button className={mode === 'live' ? 'on' : ''} onClick={() => setMode('live')}>Published only</button>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ tests */
+function TestsTab({ doc, results, setResults, act, api, busy, hasDrafts, say }: { doc: Doc; results: Record<string, TestResult>; setResults: (f: (r: Record<string, TestResult>) => Record<string, TestResult>) => void; act: Act; api: Api; busy: boolean; hasDrafts: boolean; say: (t: string, bad?: boolean) => void }) {
+  const [mode, setMode] = useState<'draft' | 'live'>('draft')
+  const [editing, setEditing] = useState<string | null>(null)   // test id, or "new"
+  const [running, setRunning] = useState<Record<string, boolean>>({})
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const stop = useRef(false)
+
+  const runOne = async (id: string) => {
+    setRunning((r) => ({ ...r, [id]: true }))
+    try { const r = await api<TestResult>('/api/admin/tests/run', { id, mode }); setResults((all) => ({ ...all, [id]: r })); return r }
+    catch (e) { say((e as Error).message, true); return null }
+    finally { setRunning((r) => ({ ...r, [id]: false })) }
+  }
+  const runAll = async () => {
+    stop.current = false
+    const ids = doc.tests.map((t) => t.id)
+    let pass = 0, done = 0
+    setProgress({ done: 0, total: ids.length })
+    for (let i = 0; i < ids.length && !stop.current; i += 2) {      // two at a time: quick, and gentle on the API's rate limits
+      const rs = await Promise.all(ids.slice(i, i + 2).map(runOne))
+      done += rs.length; pass += rs.filter((r) => r?.pass).length
+      setProgress({ done, total: ids.length })
+    }
+    setProgress(null)
+    say(`${pass} of ${done} tests passed (${mode === 'draft' ? 'with drafts' : 'published only'}).`, pass !== done)
+  }
+  const shown = doc.tests.map((t) => ({ t, r: results[t.id] }))
+  const passed = shown.filter((x) => x.r?.pass).length, failed = shown.filter((x) => x.r && !x.r.pass).length
+
+  return (
+    <section>
+      <div className="intro"><p>Questions with the answers you expect. Run them after changing knowledge to check nothing broke. A test passes when the reply contains every <b>must include</b> phrase (use <code>a | b</code> for either), none of the <b>must not include</b> phrases, and shows the contact form when expected.</p></div>
+      <div className="bar">
+        <ModeSwitch mode={mode} setMode={setMode} hasDrafts={hasDrafts} />
+        <span className="muted small">{passed} passed · {failed} failed · {doc.tests.length - passed - failed} not run</span>
+        <div className="grow" />
+        <button className="ghost" onClick={() => setEditing('new')}>+ Add test</button>
+        {progress ? <button className="ghost" onClick={() => { stop.current = true }}>Stop ({progress.done}/{progress.total})</button>
+          : <button className="primary" disabled={!doc.tests.length} onClick={runAll}>Run all tests</button>}
+      </div>
+      {editing === 'new' && <TestEditor busy={busy} onCancel={() => setEditing(null)} onSave={async (v) => { if (await act({ action: 'saveTest', ...v }, 'Test added.')) setEditing(null) }} />}
+      {!doc.tests.length && <div className="empty">No tests yet.</div>}
+      <div className="cards">
+        {shown.map(({ t, r }) => editing === t.id
+          ? <TestEditor key={t.id} initial={t} busy={busy} onCancel={() => setEditing(null)} onSave={async (v) => { if (await act({ action: 'saveTest', id: t.id, ...v }, 'Test saved.')) setEditing(null) }} />
+          : (
+            <article key={t.id} className={`card test ${r ? (r.pass ? 'pass' : 'fail') : ''}`}>
+              <div className="card-head">
+                <span className={`status ${r ? (r.pass ? 's-live' : 's-fail') : 's-none'}`}>{running[t.id] ? 'Running...' : r ? (r.pass ? 'Passed' : 'Failed') : 'Not run'}</span>
+                {r && <span className="muted small">{r.mode === 'draft' ? 'with drafts' : 'published'} · {fmt(r.at)} · {(r.ms / 1000).toFixed(1)}s</span>}
+              </div>
+              <h3>{t.question}</h3>
+              <div className="expect">
+                {t.include.length > 0 && <span>Must include: {t.include.map((x) => <code key={x}>{x}</code>)}</span>}
+                {t.exclude.length > 0 && <span>Must not include: {t.exclude.map((x) => <code key={x}>{x}</code>)}</span>}
+                {t.handoff !== 'any' && <span>Contact form: <code>{t.handoff === 'yes' ? 'shown' : 'not shown'}</code></span>}
+              </div>
+              {t.notes && <p className="muted small">{t.notes}</p>}
+              {r && !r.pass && <ul className="failures">{r.failures.map((f) => <li key={f}>{f}</li>)}</ul>}
+              {r && <details className="was"><summary>Reply</summary><p>{r.reply}</p></details>}
+              <div className="actions">
+                <button className="primary sm" disabled={!!running[t.id] || !!progress} onClick={() => runOne(t.id)}>Run</button>
+                <button className="ghost" onClick={() => setEditing(t.id)}>Edit</button>
+                <button className="ghost danger" disabled={busy} onClick={() => { if (confirm('Delete this test?')) act({ action: 'deleteTest', id: t.id }, 'Test deleted.') }}>Delete</button>
+              </div>
+            </article>
+          ))}
+      </div>
+    </section>
+  )
+}
+
+function TestEditor({ initial, onSave, onCancel, busy }: { initial?: TestCase; onSave: (v: Record<string, unknown>) => void; onCancel: () => void; busy: boolean }) {
+  const [question, setQuestion] = useState(initial?.question ?? '')
+  const [include, setInclude] = useState(initial?.include.join('\n') ?? '')
+  const [exclude, setExclude] = useState(initial?.exclude.join('\n') ?? '')
+  const [handoff, setHandoff] = useState(initial?.handoff ?? 'any')
+  const [notes, setNotes] = useState(initial?.notes ?? '')
+  const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean)
+  return (
+    <form className="editor" onSubmit={(e) => { e.preventDefault(); onSave({ question, include: lines(include), exclude: lines(exclude), handoff, notes }) }}>
+      <label>Visitor&apos;s question<input value={question} onChange={(e) => setQuestion(e.target.value)} autoFocus maxLength={1000} /></label>
+      <div className="two">
+        <label>Must include <span className="muted">(one per line; <code>a | b</code> = either)</span><textarea rows={3} value={include} onChange={(e) => setInclude(e.target.value)} /></label>
+        <label>Must not include <span className="muted">(one per line)</span><textarea rows={3} value={exclude} onChange={(e) => setExclude(e.target.value)} /></label>
+      </div>
+      <div className="two">
+        <label>Contact form
+          <select value={handoff} onChange={(e) => setHandoff(e.target.value as 'yes' | 'no' | 'any')}>
+            <option value="any">Don&apos;t check</option><option value="yes">Must be shown</option><option value="no">Must not be shown</option>
+          </select>
+        </label>
+        <label>Notes <span className="muted">(optional)</span><input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} /></label>
+      </div>
+      <div className="actions"><button className="primary" disabled={busy || !question.trim()}>Save test</button><button type="button" className="ghost" onClick={onCancel}>Cancel</button></div>
+    </form>
+  )
+}
+
+/* ------------------------------------------------------------------ website */
+function WebsiteTab({ api, say, siteUrl }: { api: Api; say: (t: string, bad?: boolean) => void; siteUrl: string }) {
+  const [crawl, setCrawl] = useState<Crawl | null | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [text, setText] = useState<string | null>(null)
+  useEffect(() => { api<{ crawl: Crawl | null }>('/api/knowledge').then((r) => setCrawl(r.crawl)).catch((e) => { setCrawl(null); say((e as Error).message, true) }) }, [api, say])
+  const read = async () => {
+    setBusy(true)
+    try { const r = await api<{ crawl: Crawl }>('/api/knowledge', {}); setCrawl(r.crawl); setText(null); say(`Read ${r.crawl.pages.length} pages.`) }
+    catch (e) { say((e as Error).message, true) } finally { setBusy(false) }
+  }
+  const check = async () => {
+    setBusy(true)
+    try {
+      const r = await api<{ changed: boolean; reread: boolean; crawl: Crawl | null }>('/api/knowledge?check=1', {})
+      setCrawl(r.crawl); setText(null)
+      say(r.changed ? `The website changed: read ${r.crawl?.pages.length ?? 0} pages again.` : r.reread ? 'Read the website again; no content changed.' : 'No changes found on the website.')
+    } catch (e) { say((e as Error).message, true) } finally { setBusy(false) }
+  }
+  return (
+    <section>
+      <div className="intro"><p>The assistant reads <a href={siteUrl} target="_blank" rel="noreferrer">{siteUrl}</a>, and only that site. Every 30 minutes (when people are using the assistant) it quickly checks the sitemap and homepage for changes, and reads the whole site again only when something changed; it also re-reads once a day. This uses no AI credits. Click "Read the website now" to pick up a change immediately. If a fact is missing below (for example, a page built with JavaScript), add it as a Knowledge entry.</p></div>
+      <div className="bar">
+        <span className="muted small">{crawl === undefined ? 'Loading...' : crawl ? `Last read ${fmt(crawl.builtAt)} · last changed ${fmt(crawl.changedAt)} · last checked ${fmt(crawl.checkedAt)} · ${crawl.pages.length} pages · ${crawl.chars.toLocaleString()} characters` : 'Not read yet.'}</span>
+        <div className="grow" />
+        {crawl && <button className="ghost" onClick={async () => { try { setText(text === null ? await api<string>('/api/knowledge?text=1') : null) } catch (e) { say((e as Error).message, true) } }}>{text === null ? 'Show the text the assistant reads' : 'Hide text'}</button>}
+        {crawl && <button className="ghost" disabled={busy} onClick={check}>Check for changes</button>}
+        <button className="primary" disabled={busy} onClick={read}>{busy ? 'Reading the website...' : 'Read the website now'}</button>
+      </div>
+      {crawl && crawl.notes.length > 0 && <div className="banner"><b>Notes</b><ul>{crawl.notes.map((n) => <li key={n}>{n}</li>)}</ul></div>}
+      {text !== null && <pre className="raw">{text}</pre>}
+      {crawl && (
+        <table className="pages">
+          <thead><tr><th>Page</th><th>Address</th><th className="num">Characters</th></tr></thead>
+          <tbody>{crawl.pages.map((p) => <tr key={p.url}><td>{p.title || '(no title)'}</td><td><a href={p.url} target="_blank" rel="noreferrer">{p.url.replace(/^https:\/\/[^/]+/, '') || '/'}</a></td><td className="num">{p.chars.toLocaleString()}</td></tr>)}</tbody>
+        </table>
+      )}
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ history & backup */
+function HistoryTab({ doc, act, busy, say }: { doc: Doc; act: Act; busy: boolean; say: (t: string, bad?: boolean) => void }) {
+  const file = useRef<HTMLInputElement>(null)
+  const download = () => {
+    const blob = new Blob([JSON.stringify({ ...doc, history: [] }, null, 2)], { type: 'application/json' })
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `assistant-training-${doc.site}-${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href)
+  }
+  const upload = async (f: File) => {
+    let data: unknown
+    try { data = JSON.parse(await f.text()) } catch { say('That file is not a training backup.', true); return }
+    const d = data as Partial<Doc>
+    if (!confirm(`Replace ALL of this site's entries and tests with the backup (${d.entries?.length ?? 0} entries, ${d.tests?.length ?? 0} tests)?`)) return
+    await act({ action: 'import', data }, 'Backup imported.')
+  }
+  return (
+    <section>
+      <div className="bar">
+        <div className="intro"><p>Download a backup before big changes. A backup can only be imported into the same site.</p></div>
+        <div className="grow" />
+        <button className="ghost" onClick={download}>Download backup</button>
+        <button className="ghost" disabled={busy} onClick={() => file.current?.click()}>Import backup...</button>
+        <input ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload(f) }} />
+      </div>
+      <h2 className="h2">Recent changes</h2>
+      {!doc.history.length && <div className="empty">No changes yet.</div>}
+      <table className="pages">
+        <tbody>{doc.history.map((h) => (
+          <tr key={h.at + h.id + h.action}>
+            <td className="muted small nowrap">{fmt(h.at)}</td><td><b>{h.action}</b></td><td>{h.label}</td>
+            <td className="num">{h.before ? <button className="ghost sm" disabled={busy} onClick={() => act({ action: 'restore', at: h.at, id: h.id }, 'Restored the version from before this change.')}>Restore previous</button> : null}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ look */
+function Shell({ children }: { children: React.ReactNode }) {
+  return <div className="admin"><style>{CSS}</style>{children}</div>
+}
+
+const CSS = `
+.admin{--navy:#111B27;--navy2:#22374F;--orange:#F36B18;--orange2:#FFB15C;--ink:#111B27;--muted:#5D6B7C;--line:#E3E8EF;--bg:#F6F8FB;--green:#12805C;--red:#C63A2B;
+  min-height:100vh;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif}
+.admin *{box-sizing:border-box}
+.admin a{color:var(--orange)}
+.admin code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#EEF1F5;padding:1px 5px;border-radius:4px;margin-right:4px}
+.center{padding:80px;text-align:center}.muted{color:var(--muted)}.small{font-size:12px}.nowrap{white-space:nowrap}.grow{flex:1}
+.top{display:flex;align-items:center;gap:18px;padding:14px 28px;background:linear-gradient(120deg,var(--navy) 0%,var(--navy2) 100%);color:#fff}
+.brand{display:flex;align-items:center;gap:12px}.brand-name{font-weight:700;font-size:17px}.brand-sub{font-size:12px;color:#C9D3E0}
+.site-pill{margin-left:auto;display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);padding:6px 12px;border-radius:999px;font-size:13px}
+.site-pill a{color:#fff;text-decoration:none}.dot{width:8px;height:8px;border-radius:50%;background:var(--orange)}
+.banner{margin:14px 28px 0;padding:10px 14px;border-radius:10px;background:#FFF4EC;border:1px solid #FAD3B8}.banner.bad{background:#FDECEA;border-color:#F3B9B2;color:#7A1E13}.banner ul{margin:6px 0 0;padding-left:18px}
+.tabs{display:flex;gap:4px;padding:16px 28px 0;border-bottom:1px solid var(--line);background:#fff;overflow-x:auto}
+.tab{border:0;background:none;padding:10px 14px;font:600 14px Inter,sans-serif;color:var(--muted);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
+.tab.on{color:var(--ink);border-bottom-color:var(--orange)}
+.body{max-width:1080px;margin:0 auto;padding:22px 28px 60px}
+.intro p{margin:0 0 14px;color:var(--muted);max-width:760px}
+.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.seg{display:inline-flex;background:#fff;border:1px solid var(--line);border-radius:10px;padding:3px}
+.seg button{border:0;background:none;padding:6px 11px;border-radius:7px;font:500 13px Inter,sans-serif;color:var(--muted);cursor:pointer}
+.seg button.on{background:var(--navy);color:#fff}
+button{font-family:Inter,sans-serif}
+.primary{border:0;background:var(--orange);color:#fff;font-weight:600;padding:9px 16px;border-radius:9px;cursor:pointer;box-shadow:0 2px 8px rgba(243,107,24,.25)}
+.primary:hover{background:#DC5C0E}.primary:disabled{opacity:.45;cursor:default;box-shadow:none}.primary.sm{padding:6px 12px;font-size:13px}
+.ghost{border:1px solid var(--line);background:#fff;color:var(--ink);font-weight:500;padding:8px 13px;border-radius:9px;cursor:pointer}
+.ghost:hover{border-color:#C5CFDB}.ghost:disabled{opacity:.5;cursor:default}.ghost.sm{padding:5px 10px;font-size:12px}.ghost.danger{color:var(--red)}
+.ghost.light{background:transparent;color:#fff;border-color:rgba(255,255,255,.3)}
+.search,.admin input,.admin textarea,.admin select{font:14px Inter,sans-serif;border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:#fff;color:var(--ink);width:100%}
+.admin .search{width:240px}.admin textarea{resize:vertical;line-height:1.5}
+.admin input:focus,.admin textarea:focus,.admin select:focus{outline:2px solid rgba(243,107,24,.35);border-color:var(--orange)}
+.adds{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.cards{display:grid;gap:12px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;box-shadow:0 1px 2px rgba(17,27,39,.04)}
+.card.is-draft{border-color:#F7C9A6;box-shadow:inset 4px 0 0 var(--orange)}.card.test.pass{box-shadow:inset 4px 0 0 var(--green)}.card.test.fail{box-shadow:inset 4px 0 0 var(--red)}
+.card-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.card h3{margin:0 0 4px;font-size:15px}.content{margin:0;white-space:pre-wrap;color:#2A3746}
+.type,.status{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;text-transform:uppercase;letter-spacing:.3px}
+.t-faq{background:#E8F0FA;color:#2B5C93}.t-instruction{background:#111B27;color:#fff}.t-knowledge{background:#EEF7F1;color:#1D6B48}
+.s-live{background:#E7F6EF;color:var(--green)}.s-draft{background:#FFF0E5;color:#B4500F}.s-fail{background:#FDECEA;color:var(--red)}.s-none{background:#EEF1F5;color:var(--muted)}
+.tags{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.tags span{font-size:12px;background:#F1F3F7;border-radius:6px;padding:1px 7px;color:var(--muted)}
+.actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.was{margin-top:8px;font-size:13px;color:var(--muted)}.was summary{cursor:pointer}.was p{white-space:pre-wrap;margin:6px 0 0}
+.expect{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-top:4px}
+.failures{margin:8px 0 0;padding-left:18px;color:var(--red);font-size:13px}
+.editor{background:#fff;border:1px solid #F7C9A6;border-radius:14px;padding:16px 18px;margin-bottom:12px;display:grid;gap:10px;box-shadow:0 6px 24px rgba(17,27,39,.08)}
+.editor label{display:grid;gap:5px;font-weight:600;font-size:13px}.editor label .muted{font-weight:400}
+.editor-head{display:flex;gap:10px;align-items:center}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.empty{padding:28px;text-align:center;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:14px}
+.chat-wrap{display:flex;flex-direction:column;height:calc(100vh - 290px);min-height:420px}
+.chat{flex:1;overflow-y:auto;background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:10px}
+.msg{display:flex;flex-direction:column;max-width:78%}.msg.user{align-self:flex-end;align-items:flex-end}
+.bubble{padding:10px 14px;border-radius:16px;white-space:pre-wrap}.msg.user .bubble{background:var(--orange);color:#fff;border-bottom-right-radius:4px}
+.msg.assistant .bubble{background:#F3F5F8;border-bottom-left-radius:4px}.msg.error .bubble{background:#FDECEA;color:var(--red)}
+.note{font-size:12px;color:#B4500F;margin-top:4px}
+.typing{display:flex;gap:4px}.typing i{width:7px;height:7px;border-radius:50%;background:#9AA6B5;animation:b 1s infinite}.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+@keyframes b{0%,80%,100%{opacity:.3}40%{opacity:1}}
+.composer{display:flex;gap:8px;margin-top:10px}
+.pages{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pages th,.pages td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:top}.pages th{background:#F8FAFC;color:var(--muted);font-weight:600}.num{text-align:right}
+.raw{max-height:420px;overflow:auto;background:var(--navy);color:#E6ECF3;padding:16px;border-radius:12px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap}
+.h2{font-size:15px;margin:18px 0 10px}
+.login{max-width:380px;margin:12vh auto;background:#fff;border:1px solid var(--line);border-radius:18px;padding:30px;display:grid;gap:12px;text-align:center;box-shadow:0 18px 50px rgba(17,27,39,.10)}
+.login h1{margin:0;font-size:22px}.login p{margin:0}.login img{margin:0 auto}.err{color:var(--red);font-size:13px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:9;max-width:90vw}
+.toast.bad{background:var(--red)}
+@media (max-width:720px){.top{flex-wrap:wrap;padding:12px 16px}.site-pill{margin-left:0}.body{padding:16px}.two{grid-template-columns:1fr}.admin .search{width:100%}.tabs{padding:8px 12px 0}}
+`

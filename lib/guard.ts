@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { PUBLIC_KEY_RE, settings } from './config'
-import { storeKnowledge } from './store-knowledge'
+import { SiteConfigError } from './site'
 
 export { PUBLIC_KEY_RE }
 
@@ -42,7 +42,11 @@ export function jsonError(status: number, code: string, message: string, origin:
 
 /** Resolves the request to the one configured widget, or an error response. */
 export function gate(req: Request, key: string): { ok: true; origin: string | null } | { ok: false; res: Response } {
-  const s = settings()
+  let s: ReturnType<typeof settings>
+  try { s = settings() } catch (e) {
+    if (e instanceof SiteConfigError) { console.error('[site]', e.message); return { ok: false, res: jsonError(503, 'site_not_configured', 'This assistant is not fully configured yet.', null) } }
+    throw e
+  }
   if (!PUBLIC_KEY_RE.test(key) || !s.widgetKey || key !== s.widgetKey) return { ok: false, res: jsonError(404, 'not_found', 'Unknown widget.', null) }
   const { ok, origin } = checkOrigin(req)
   if (!ok) return { ok: false, res: jsonError(403, 'origin_not_allowed', 'This site is not allowed to use this widget.', null) }
@@ -50,7 +54,8 @@ export function gate(req: Request, key: string): { ok: true; origin: string | nu
 }
 
 export function preflight(req: Request, key: string) {
-  const s = settings()
+  let s: ReturnType<typeof settings>
+  try { s = settings() } catch { return new Response(null, { status: 503 }) }
   if (!PUBLIC_KEY_RE.test(key) || key !== s.widgetKey) return new Response(null, { status: 404 })
   const { ok, origin } = checkOrigin(req)
   return new Response(null, { status: ok ? 204 : 403, headers: ok ? corsHeaders(origin) : { Vary: 'Origin' } })
@@ -68,20 +73,4 @@ export function rateLimited(req: Request, bucket: string, perMinute: number): bo
   return false
 }
 
-let cachedKnowledge: { at: number; text: string } | null = null
-export async function knowledge(): Promise<string | undefined> {
-  const s = settings()
-  let text = s.knowledge
-  if (s.knowledgeUrl) {
-    if (!cachedKnowledge || Date.now() - cachedKnowledge.at > 10 * 60_000) {
-      try {
-        const r = await fetch(s.knowledgeUrl, { signal: AbortSignal.timeout(8000) })
-        cachedKnowledge = { at: Date.now(), text: r.ok ? (await r.text()).slice(0, 120_000) : cachedKnowledge?.text ?? '' }
-      } catch { cachedKnowledge = { at: Date.now(), text: cachedKnowledge?.text ?? '' } }
-    }
-    text = [text, cachedKnowledge.text].filter(Boolean).join('\n\n')
-  }
-  const live = s.storeKnowledge ? await storeKnowledge() : ''
-  const all = [live, text.trim() ? `ADDITIONAL NOTES FROM THE STORE:\n${text.trim()}` : ''].filter(Boolean).join('\n\n')
-  return all ? `Reference material about ${s.businessName} (live store data; trust it over anything else):\n${all}` : undefined
-}
+export function _resetRateLimits() { hits.clear() }

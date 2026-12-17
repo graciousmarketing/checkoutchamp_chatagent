@@ -1,7 +1,9 @@
 /*
  * Closer voice agent widget (port of the "Closer Prototype v2.6" reference widget)
  *
- * GloryGain build: identical behaviour and layout. Only additions (all optional config keys, defaults = original look):
+ * Gracious Marketing build: identical behaviour and layout. Only additions (all optional config keys, defaults = original look):
+ *   voiceStageColor2 / voiceRingColor2 -> gradient Voice screen: the stage fades from voiceStageColor to voiceStageColor2, and the
+ *                                         ring's bars sweep from voiceRingColor to voiceRingColor2 ("" = flat colours, as before)
  *   headingFont / subFont / titleCase  -> fonts of the title, "Hello!" and subtitle (were fixed to Bebas Neue / DM Sans)
  *   poweredByName / poweredByUrl       -> the "Powered by" line on the Start, Chat and Voice screens ("" hides it)
  *   serverVoice / serverStt (false)    -> free setup: the browser's own voice speaks at once and the browser listens;
@@ -689,7 +691,7 @@
     ".send-btn{color:var(--cw-send-icon,var(--cw-icon))}",
     ".footer-note{text-align:center;font-size:13px;color:var(--cw-chat-foot,var(--cw-start-foot,var(--cw-voice-foot,var(--cw-faint))));margin-top:8px;letter-spacing:.2px}",
     /* voice mode: the visualizer on its ground */
-    ".voice-stage{position:relative;flex:1;min-height:0;overflow:hidden;color:var(--cw-stage-ink);background:var(--cw-ground)}",
+    ".voice-stage{position:relative;flex:1;min-height:0;overflow:hidden;color:var(--cw-stage-ink);background:var(--cw-ground);background-image:var(--cw-ground-img,none)}",
     ".voice-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}",
     ".voice-status{position:absolute;left:0;right:0;bottom:46px;padding:0 24px;text-align:center;font:500 17px var(--cw-font),'Barlow',sans-serif;color:var(--cw-voice-status,var(--cw-stage-ink));min-height:22px}",
     ".voice-retry{position:absolute;left:50%;bottom:100px;transform:translateX(-50%);padding:9px 20px;border:0;border-radius:999px;cursor:pointer;background:var(--cw-retry-bg,var(--cw-primary));color:var(--cw-retry-ink,var(--cw-on-primary));font:600 15px var(--cw-font),'Barlow',sans-serif;white-space:nowrap}",
@@ -918,7 +920,7 @@
       c.logoPlain = raw.logoPlain === true;
       c.logoFallbackUrl = typeof raw.logoFallbackUrl === "string" ? safeUrl(raw.logoFallbackUrl) : "";   // used if the logo image fails to load                       // the logo is used exactly as given: transparent, uncropped, no tile behind it
       c.voiceAnimation = raw.voiceAnimation === "volt" ? "volt" : "classic";     // volt = ring of bars around the brand icon
-      c.voiceStageColor = hx(raw.voiceStageColor); c.voiceRingColor = hx(raw.voiceRingColor); c.voiceDiscColor = raw.voiceDiscColor === "none" ? "none" : hx(raw.voiceDiscColor); c.voiceLogoColor = hx(raw.voiceLogoColor);
+      c.voiceStageColor = hx(raw.voiceStageColor); c.voiceRingColor = hx(raw.voiceRingColor); c.voiceStageColor2 = hx(raw.voiceStageColor2); c.voiceRingColor2 = hx(raw.voiceRingColor2); c.voiceDiscColor = raw.voiceDiscColor === "none" ? "none" : hx(raw.voiceDiscColor); c.voiceLogoColor = hx(raw.voiceLogoColor);
       c.voiceIconPath = typeof raw.voiceIconPath === "string" && raw.voiceIconPath.length < 20000 && /^[MmLlHhVvCcSsQqTtAaZz0-9 .,\-eE]+$/.test(raw.voiceIconPath) ? raw.voiceIconPath : "";   // SVG path, centred on 0,0, about 100 units across
       c.contactTeam = typeof raw.contactTeam === "string" ? raw.contactTeam.trim().slice(0, 60) : "";   // who follows up, in the contact form sentence                       // false = the server cannot transcribe audio                 // false = the plan has no voice; Chat only
       c.unavailable = raw.unavailable === true;                    // plan expired or account suspended: shown, but does nothing
@@ -1001,6 +1003,7 @@
         "--cw-on-user": luminance(cfg.userBubbleColor) > 0.36 ? (luminance(cfg.textColor) < 0.2 ? cfg.textColor : "#1A1A1A") : "#FFFFFF",
         "--cw-bot-bubble": cfg.assistantBubbleColor,
         "--cw-ground": cfg.voiceStageColor || mix(top, "#FFFFFF", 0.72),
+        "--cw-ground-img": cfg.voiceStageColor && cfg.voiceStageColor2 ? "linear-gradient(165deg," + cfg.voiceStageColor + " 0%," + cfg.voiceStageColor2 + " 100%)" : "",
         "--cw-choice-hover": startBg ? rgba(icon, 0.14) : rgba(top, 0.24),
         "--cw-choice-text": startBg && luminance(startBg) > 0.36 && luminance(icon) > 0.3 ? "#1A1A1A" : "inherit",   // a light brand colour on a light screen: deeper shade so the labels stay readable
         "--cw-start-a": startBg ? mix(startBg, "#FFFFFF", 0.55) : mix(top, "#FFFFFF", 0.975),
@@ -2383,7 +2386,7 @@
     };
 
     /* ---- Voice visualizer: VR3 (rectangular), from the reference build. Its gold and ground follow the dashboard colours. ---- */
-    /* ---- "Volt ring" voice animation (GloryGain build) ----
+    /* ---- "Volt ring" voice animation ----
        A ring of bars around a disc with the brand icon, after the Closer "Volt ring" theme. Same methods as createVisualizer, so the
        rest of the widget drives it the same way: setState, attachStream (the leveled voice feed: the visitor's mic, the agent's voice or
        the browser voice's speech envelope, and the ambient swell while thinking), detachAudio, setColors, setArt, stats, destroy.
@@ -2400,12 +2403,15 @@
       function rgb(hex, fb) { var m = /^#([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return fb; var n = parseInt(m[1], 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
       function colors() {
         var c = o.colors();
-        col.stage = rgb(c.stage, [22, 22, 20]); col.ring = rgb(c.ring, [212, 255, 0]); col.disc = c.disc === "none" ? null : rgb(c.disc, col.ring); col.icon = rgb(c.icon, col.stage);
+        col.stage = rgb(c.stage, [22, 22, 20]); col.ring = rgb(c.ring, [212, 255, 0]); col.stage2 = rgb(c.stage2, null); col.ring2 = rgb(c.ring2, null); col.disc = c.disc === "none" ? null : rgb(c.disc, col.ring); col.icon = rgb(c.icon, col.stage);
         var p = c.iconPath == null ? BOLT : c.iconPath;
         if (p !== iconSrc) { iconSrc = p; try { iconPath = p ? new Path2D(p) : null; } catch (_e) { iconPath = null; } }
       }
       function css(a, al) { return "rgba(" + a[0] + "," + a[1] + "," + a[2] + "," + (al == null ? 1 : al).toFixed(3) + ")"; }
       function lift(a, k) { return [a[0] + (255 - a[0]) * k, a[1] + (255 - a[1]) * k, a[2] + (255 - a[2]) * k].map(Math.round); }
+      function blend(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k].map(Math.round); }
+      // gradient ring: each bar's colour by its angle, and the gradient turns slowly so the ring feels alive
+      function ringAt(a, t) { return col.ring2 ? blend(col.ring, col.ring2, 0.5 + 0.5 * Math.cos(a - t * 0.5)) : col.ring; }
       function shade(a, k) { return [a[0] * (1 - k), a[1] * (1 - k), a[2] * (1 - k)].map(Math.round); }
       function fit() {
         dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -2457,7 +2463,9 @@
         think = ease(think, state === "thinking" ? 1 : 0, 0.08, 0.08, dt);
         var m = Math.min(w, h), cx = w / 2, cy = h / 2 - m * 0.02, r0 = m * 0.2;
         // stage + glow
-        ctx.fillStyle = css(col.stage); ctx.fillRect(0, 0, w, h);
+        if (col.stage2) { var sg = ctx.createLinearGradient(0, 0, w * 0.45, h); sg.addColorStop(0, css(col.stage)); sg.addColorStop(1, css(col.stage2)); ctx.fillStyle = sg; }
+        else ctx.fillStyle = css(col.stage);
+        ctx.fillRect(0, 0, w, h);
         var glow = ctx.createRadialGradient(cx, cy, r0 * 0.4, cx, cy, m * 0.5);
         glow.addColorStop(0, css(col.ring, o.solid ? level * 0.18 : 0.1 + level * 0.24)); glow.addColorStop(1, css(col.ring, 0));   // solid: no halo at rest, so the stage stays its own colour
         ctx.fillStyle = glow; ctx.fillRect(0, 0, w, h);
@@ -2472,7 +2480,8 @@
           bars[i] = ease(bars[i], len, 0.35, 0.12, dt);
           var near = Math.cos(a - sweep); near = near > 0 ? Math.pow(near, 6) * think : 0;   // thinking: a soft light travels round
           var r1 = r0 + m * 0.018, r2 = r1 + Math.max(2, bars[i]);
-          ctx.strokeStyle = css(near > 0.02 ? lift(col.ring, 0.45 * near) : col.ring, o.solid ? 1 : Math.min(1, 0.55 + 0.45 * wob * (0.3 + level) + near * 0.4));   // solid: the exact brand colour
+          var rc = ringAt(a, t);
+          ctx.strokeStyle = css(near > 0.02 ? lift(rc, 0.45 * near) : rc, o.solid ? 1 : Math.min(1, 0.55 + 0.45 * wob * (0.3 + level) + near * 0.4));   // solid: the exact brand colour
           ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2); ctx.stroke();
         }
         // disc, with a soft light from the top left so a flat brand colour still looks finished
@@ -2736,7 +2745,7 @@
     function stageInk() { var st = cfg.voiceStageColor; if (!st) return mix(cfg.accent, "#1A1A1A", 0.55); return luminance(st) > 0.36 ? "#2A251C" : "#FFFFFF"; }
     function voltColors() {
       var st = cfg.voiceStageColor || "#161614", ring = cfg.voiceRingColor || cfg.accent || "#D4FF00";
-      return { stage: st, ring: ring, disc: cfg.voiceDiscColor || ring, icon: cfg.voiceLogoColor || st, iconPath: cfg.voiceIconPath };
+      return { stage: st, stage2: cfg.voiceStageColor ? cfg.voiceStageColor2 : "", ring: ring, ring2: cfg.voiceRingColor2, disc: cfg.voiceDiscColor || ring, icon: cfg.voiceLogoColor || st, iconPath: cfg.voiceIconPath };
     }
     function vizColors() { return [mix(cfg.topbarColor, "#FFFFFF", 0.72), (hexToRgb(cfg.topbarColor) || [223, 177, 96]).join(",")]; }
     function scriptSrc() {

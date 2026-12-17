@@ -37,7 +37,7 @@ export async function POST(req: Request, { params }: Ctx) {
   const name = clean(body.name, 120)
   const note = clean(body.message, 500)
   const conversation = sanitizeHistory(body.history).map((m) => `${m.role === 'user' ? 'Visitor' : 'Assistant'}: ${m.content.trim()}`).join('\n').slice(-8000)
-  const lead = { name, email, phone, message: note, conversation, receivedAt: new Date().toISOString(), origin, business: s.businessName }
+  const lead = { name, email, phone, message: note, conversation, receivedAt: new Date().toISOString(), origin, business: s.businessName, site: s.site.id, siteUrl: s.site.siteUrl }
 
   const results: string[] = []
   const url = (process.env.LEAD_WEBHOOK_URL ?? '').trim()
@@ -46,9 +46,9 @@ export async function POST(req: Request, { params }: Ctx) {
   }
   const resend = (process.env.RESEND_API_KEY ?? '').trim(), to = (process.env.LEAD_EMAIL_TO ?? '').trim(), from = (process.env.LEAD_EMAIL_FROM ?? '').trim()
   if (resend && to && from) {
-    const text = [`${process.env.LEAD_MODE === 'sales' ? 'New lead' : 'New support request'} from the ${s.businessName} website assistant`, '', `Name: ${name || '-'}`, `Email: ${email || '-'}`, `Phone: ${phone || '-'}`, note ? `Request: ${note}` : '', conversation ? `\nConversation:\n${conversation}` : ''].filter((l) => l !== '').join('\n')
+    const text = [`${s.leadMode === 'sales' ? 'New lead' : 'New support request'} from the ${s.site.siteUrl} website assistant`, '', `Name: ${name || '-'}`, `Email: ${email || '-'}`, `Phone: ${phone || '-'}`, note ? `Request: ${note}` : '', conversation ? `\nConversation:\n${conversation}` : ''].filter((l) => l !== '').join('\n')
     try {
-      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: `Bearer ${resend}`, 'content-type': 'application/json' }, body: JSON.stringify({ from, to: to.split(/[\s,;]+/).filter(Boolean), subject: `${process.env.LEAD_MODE === 'sales' ? 'New lead' : 'Support request'} - ${s.businessName} website assistant`, text, reply_to: email || undefined }), signal: AbortSignal.timeout(10_000) })
+      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: `Bearer ${resend}`, 'content-type': 'application/json' }, body: JSON.stringify({ from, to: to.split(/[\s,;]+/).filter(Boolean), subject: `${s.leadMode === 'sales' ? 'New lead' : 'Support request'} - ${new URL(s.site.siteUrl).host} assistant`, text, reply_to: email || undefined }), signal: AbortSignal.timeout(10_000) })
       results.push(r.ok ? 'email' : `email-${r.status}`)
     } catch { results.push('email-failed') }
   }
