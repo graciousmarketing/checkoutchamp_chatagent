@@ -88,7 +88,7 @@ export default function AdminPage() {
   return (
     <Shell>
       <header className="top">
-        <div className="brand"><img src="/brand/gm-mark.svg" alt="" width={40} height={30} /><div><div className="brand-name">Assistant training</div><div className="brand-sub">{site.name}</div></div></div>
+        <div className="brand"><span className="logo-chip"><img src="/brand/gm-logo.png" alt="Gracious Marketing" width={150} height={38} /></span><div><div className="brand-name">Assistant training</div><div className="brand-sub">{site.name}</div></div></div>
         <div className="site-pill" title="This page only ever shows and changes this site's assistant.">
           <span className="dot" /> {site.id} · <a href={site.url} target="_blank" rel="noreferrer">{site.url.replace(/^https:\/\//, '')}</a>
         </div>
@@ -120,7 +120,7 @@ function Login({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   return (
     <form className="login" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { await onLogin(v.trim()) } catch (x) { setErr((x as Error).message) } finally { setBusy(false) } }}>
-      <img src="/brand/gm-mark.svg" alt="" width={64} height={48} />
+      <img src="/brand/gm-logo.png" alt="Gracious Marketing" width={240} height={61} />
       <h1>Assistant training</h1>
       <p className="muted">Sign in with this deployment&apos;s <code>ADMIN_TOKEN</code>. Each website has its own token and its own training data.</p>
       <input type="password" autoFocus placeholder="Admin token" value={v} onChange={(e) => setV(e.target.value)} />
@@ -513,7 +513,7 @@ const CSS = `
 .admin code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#EEF1F5;padding:1px 5px;border-radius:4px;margin-right:4px}
 .center{padding:80px;text-align:center}.muted{color:var(--muted)}.small{font-size:12px}.nowrap{white-space:nowrap}.grow{flex:1}
 .top{display:flex;align-items:center;gap:18px;padding:14px 28px;background:linear-gradient(120deg,var(--navy) 0%,var(--navy2) 100%);color:#fff}
-.brand{display:flex;align-items:center;gap:12px}.brand-name{font-weight:700;font-size:17px}.brand-sub{font-size:12px;color:#C9D3E0}
+.brand{display:flex;align-items:center;gap:14px}.logo-chip{display:flex;align-items:center;background:#fff;border-radius:10px;padding:6px 10px}.logo-chip img{display:block;height:38px;width:auto}.brand-name{font-weight:700;font-size:17px}.brand-sub{font-size:12px;color:#C9D3E0}
 .site-pill{margin-left:auto;display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);padding:6px 12px;border-radius:999px;font-size:13px}
 .site-pill a{color:#fff;text-decoration:none}.dot{width:8px;height:8px;border-radius:50%;background:var(--orange)}
 .banner{margin:14px 28px 0;padding:10px 14px;border-radius:10px;background:#FFF4EC;border:1px solid #FAD3B8}.banner.bad{background:#FDECEA;border-color:#F3B9B2;color:#7A1E13}.banner ul{margin:6px 0 0;padding-left:18px}

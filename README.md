@@ -31,7 +31,8 @@ app/api/admin/          training, test chat and test-run APIs (ADMIN_TOKEN)
 app/api/knowledge       website crawl status / re-read (ADMIN_TOKEN; Vercel Cron daily)
 app/api/widget/[key]/   the widget's public API: config, turn (chat + voice), speak, lead, event
 public/voice-widget.js  the widget (layout unchanged; adds the gradient voice screen)
-public/brand/gm-mark.svg  the GM mark used in the widget (set WIDGET_LOGO_URL to use your own logo file)
+public/brand/gm-round.*   round logo: widget header, chat button, voice screen (WIDGET_LOGO_URL overrides it)
+public/brand/gm-logo.png  full logo: admin page and status page
 scripts/eval.ts         run a deployment's tests from the command line
 test/                   npm test: isolation, training and chat/voice tests (everything external mocked)
 ```

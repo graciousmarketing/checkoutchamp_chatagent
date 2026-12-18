@@ -10,7 +10,7 @@ export default async function Page() {
   const key = site ? await currentWidgetKey() : ''
   return (
     <main style={{ maxWidth: 680, margin: '70px auto', padding: '0 22px', lineHeight: 1.6, fontFamily: 'Inter, system-ui, sans-serif', color: '#111B27' }}>
-      <img src="/brand/gm-mark.svg" alt="Gracious Marketing" width={64} height={48} />
+      <img src="/brand/gm-logo.png" alt="Gracious Marketing" width={240} height={61} />
       <h1 style={{ fontWeight: 700, margin: '18px 0 6px' }}>{site ? `${site.businessName} assistant is running` : 'Assistant not configured'}</h1>
       {site ? (
         <>
