@@ -1,3 +1,4 @@
+import { keyInfo } from '@/lib/widget-key'
 import { adminAuthorized } from '@/lib/admin-auth'
 import { serverSttReady, serverVoiceReady, settings } from '@/lib/config'
 import { savedCrawl } from '@/lib/crawler'
@@ -22,7 +23,7 @@ export async function GET(req: Request) {
   const env = (k: string) => !!(process.env[k] ?? '').trim()
   const out: Record<string, unknown> = {
     site: { id: s.site.id, url: s.site.siteUrl, leadMode: s.leadMode },
-    widgetKey: !!s.widgetKey && /^pk_[A-Za-z0-9_-]{10,40}$/.test(s.widgetKey),
+    widgetKey: await (async () => { const k = await keyInfo(); return { set: /^pk_[A-Za-z0-9_-]{10,40}$/.test(k.key), source: k.source } })(),
     anthropicKey: env('ANTHROPIC_API_KEY'),
     model: s.llmModel,
     voice: {

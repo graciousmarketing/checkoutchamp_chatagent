@@ -31,7 +31,8 @@ app/api/admin/          training, test chat and test-run APIs (ADMIN_TOKEN)
 app/api/knowledge       website crawl status / re-read (ADMIN_TOKEN; Vercel Cron daily)
 app/api/widget/[key]/   the widget's public API: config, turn (chat + voice), speak, lead, event
 public/voice-widget.js  the widget (layout unchanged; adds the gradient voice screen)
-public/brand/gm-mark.svg  the GM mark used in the widget (set WIDGET_LOGO_URL to use your own logo file)
+public/brand/gm-round.*   round logo: widget header, chat button, voice screen (WIDGET_LOGO_URL overrides it)
+public/brand/gm-logo.png  full logo: admin page and status page
 scripts/eval.ts         run a deployment's tests from the command line
 test/                   npm test: isolation, training and chat/voice tests (everything external mocked)
 ```
@@ -85,6 +86,8 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<project>.vercel.app/api/he
 - **Test chat.** Talk to the assistant **with drafts** (to check changes before publishing) or **published only** (exactly what visitors get). It shows when the contact form would appear.
 - **Tests.** Each test is a visitor question, with phrases the reply must include (`a | b` = either), phrases it must not include, and whether the contact form must appear. Run one test or all of them, with drafts or published.
 - **Website content.** Shows when the website was last read, which pages, and the exact text. Select **Read the website now** after changing the site. If a page is built with JavaScript and shows little text, add its key facts as Knowledge.
+
+- **Install on website.** Shows the exact script to paste on the site (plain HTML/WordPress, or Next.js), with a Copy button. **Generate new script** makes a new key (stored in Redis, replacing `WIDGET_KEY`); choose how long the old script keeps working (none, 1, 7 or 30 days) so the website isn't left without the assistant while you update it.
 
 ### Keeping the website knowledge current, and AI costs low
 

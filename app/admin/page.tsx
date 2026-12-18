@@ -38,7 +38,7 @@ export default function AdminPage() {
   const [storage, setStorage] = useState<{ kind: string; canSave: boolean }>({ kind: '', canSave: true })
   const [doc, setDoc] = useState<Doc | null>(null)
   const [results, setResults] = useState<Record<string, TestResult>>({})
-  const [tab, setTab] = useState<'knowledge' | 'chat' | 'tests' | 'website' | 'history'>('knowledge')
+  const [tab, setTab] = useState<'knowledge' | 'chat' | 'tests' | 'website' | 'install' | 'history'>('knowledge')
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -88,7 +88,7 @@ export default function AdminPage() {
   return (
     <Shell>
       <header className="top">
-        <div className="brand"><img src="/brand/gm-mark.svg" alt="" width={40} height={30} /><div><div className="brand-name">Assistant training</div><div className="brand-sub">{site.name}</div></div></div>
+        <div className="brand"><span className="logo-chip"><img src="/brand/gm-logo.png" alt="Gracious Marketing" width={150} height={38} /></span><div><div className="brand-name">Assistant training</div><div className="brand-sub">{site.name}</div></div></div>
         <div className="site-pill" title="This page only ever shows and changes this site's assistant.">
           <span className="dot" /> {site.id} · <a href={site.url} target="_blank" rel="noreferrer">{site.url.replace(/^https:\/\//, '')}</a>
         </div>
@@ -97,7 +97,7 @@ export default function AdminPage() {
       {!storage.canSave && <div className="banner bad">Changes cannot be saved: this deployment has no Upstash Redis. Add it in Vercel → Storage, then redeploy.</div>}
       {storage.kind === 'memory' && storage.canSave && <div className="banner">Local mode: changes are kept in memory and lost when the server restarts.</div>}
       <nav className="tabs">
-        {([['knowledge', `Knowledge${drafts ? ` · ${drafts} draft${drafts > 1 ? 's' : ''}` : ''}`], ['chat', 'Test chat'], ['tests', 'Tests'], ['website', 'Website content'], ['history', 'History & backup']] as const).map(([k, l]) => (
+        {([['knowledge', `Knowledge${drafts ? ` · ${drafts} draft${drafts > 1 ? 's' : ''}` : ''}`], ['chat', 'Test chat'], ['tests', 'Tests'], ['website', 'Website content'], ['install', 'Install on website'], ['history', 'History & backup']] as const).map(([k, l]) => (
           <button key={k} className={tab === k ? 'tab on' : 'tab'} onClick={() => setTab(k)}>{l}</button>
         ))}
       </nav>
@@ -106,6 +106,7 @@ export default function AdminPage() {
         {tab === 'chat' && <ChatTab api={api} hasDrafts={drafts > 0} />}
         {tab === 'tests' && <TestsTab doc={doc} results={results} setResults={setResults} act={act} api={api} busy={busy} hasDrafts={drafts > 0} say={say} />}
         {tab === 'website' && <WebsiteTab api={api} say={say} siteUrl={site.url} />}
+        {tab === 'install' && <InstallTab api={api} say={say} siteUrl={site.url} canSave={storage.canSave} />}
         {tab === 'history' && <HistoryTab doc={doc} act={act} busy={busy} say={say} />}
       </main>
       {toast && <div className={toast.bad ? 'toast bad' : 'toast'} role="status">{toast.text}</div>}
@@ -119,7 +120,7 @@ function Login({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   return (
     <form className="login" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { await onLogin(v.trim()) } catch (x) { setErr((x as Error).message) } finally { setBusy(false) } }}>
-      <img src="/brand/gm-mark.svg" alt="" width={64} height={48} />
+      <img src="/brand/gm-logo.png" alt="Gracious Marketing" width={240} height={61} />
       <h1>Assistant training</h1>
       <p className="muted">Sign in with this deployment&apos;s <code>ADMIN_TOKEN</code>. Each website has its own token and its own training data.</p>
       <input type="password" autoFocus placeholder="Admin token" value={v} onChange={(e) => setV(e.target.value)} />
@@ -404,6 +405,64 @@ function WebsiteTab({ api, say, siteUrl }: { api: Api; say: (t: string, bad?: bo
   )
 }
 
+/* ------------------------------------------------------------------ install on website */
+interface KeyInfo { key: string; source: 'environment' | 'generated'; createdAt?: string; previous?: string; previousUntil?: string; allowedDomains: string[] }
+function InstallTab({ api, say, siteUrl, canSave }: { api: Api; say: (t: string, bad?: boolean) => void; siteUrl: string; canSave: boolean }) {
+  const [info, setInfo] = useState<KeyInfo | null | undefined>(undefined)
+  const [kind, setKind] = useState<'html' | 'next'>('html')
+  const [grace, setGrace] = useState('7')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { api<KeyInfo>('/api/admin/widget').then(setInfo).catch((e) => { setInfo(null); say((e as Error).message, true) }) }, [api, say])
+  const origin = typeof window === 'undefined' ? '' : window.location.origin
+  const code = !info?.key ? '' : kind === 'html'
+    ? `<script src="${origin}/voice-widget.js" data-key="${info.key}" async></script>`
+    : `import Script from 'next/script'\n\n// inside <body> of app/layout.tsx, after {children}:\n<Script\n  src="${origin}/voice-widget.js"\n  data-key="${info.key}"\n  strategy="afterInteractive"\n/>`
+  const copy = async () => { try { await navigator.clipboard.writeText(code); say('Copied.') } catch { say('Copy failed: select the code and copy it.', true) } }
+  const regenerate = async () => {
+    const days = Number(grace)
+    if (!window.confirm(days > 0
+      ? `Make a new key? The current script keeps working for ${days} day${days > 1 ? 's' : ''}; after that only the new script works.`
+      : 'Make a new key? The current script on your website STOPS working immediately, until you replace it with the new one.')) return
+    setBusy(true)
+    try { setInfo(await api<KeyInfo>('/api/admin/widget', { action: 'regenerate', graceDays: days })); say('New key made. Copy the new script and put it on your website.') }
+    catch (e) { say((e as Error).message, true) } finally { setBusy(false) }
+  }
+  return (
+    <section>
+      <div className="intro">
+        <p>Add this script to every page of <a href={siteUrl} target="_blank" rel="noreferrer">{siteUrl}</a>, just before <code>&lt;/body&gt;</code>. The key is public: it only works on this site&apos;s own domain{info?.allowedDomains?.length ? ` (${info.allowedDomains.join(', ')})` : ''}.</p>
+      </div>
+      {info === undefined && <p className="muted">Loading...</p>}
+      {info && !info.key && <div className="banner bad">No key yet: set WIDGET_KEY in Vercel (Settings → Environment Variables) and redeploy, or generate one below.</div>}
+      {info?.key && (
+        <>
+          <div className="bar">
+            <button className={kind === 'html' ? 'primary' : 'ghost'} onClick={() => setKind('html')}>HTML / WordPress</button>
+            <button className={kind === 'next' ? 'primary' : 'ghost'} onClick={() => setKind('next')}>Next.js</button>
+            <div className="grow" />
+            <button className="ghost" onClick={copy}>Copy</button>
+          </div>
+          <pre className="raw">{code}</pre>
+          <p className="muted small">Key {info.source === 'generated' ? `generated ${fmt(info.createdAt)}` : 'from WIDGET_KEY (Vercel settings)'}.{kind === 'next' ? ' For a Next.js site you can also put the key in NEXT_PUBLIC_ASSISTANT_KEY and rebuild.' : ''}</p>
+          {info.previous && <div className="banner" style={{ margin: "0 0 14px" }}>The previous key still works until {fmt(info.previousUntil)}. Replace the script on your website before then.</div>}
+        </>
+      )}
+      <h3>Generate a new key</h3>
+      <p className="muted">Use this if the script was copied to a site where it shouldn&apos;t be, or to rotate the key. You then replace the script on your website with the new one.{info?.source === 'environment' ? ' From then on the generated key is used instead of WIDGET_KEY.' : ''}</p>
+      <div className="bar">
+        <label className="small">Keep the current script working for&nbsp;
+          <select value={grace} onChange={(e) => setGrace(e.target.value)} style={{ width: 'auto' }}>
+            <option value="0">no time (stop now)</option><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option>
+          </select>
+        </label>
+        <div className="grow" />
+        <button className="primary" disabled={busy || !canSave} onClick={regenerate}>{busy ? 'Generating...' : 'Generate new script'}</button>
+      </div>
+      {!canSave && <p className="muted small">Needs Upstash Redis connected to this project.</p>}
+    </section>
+  )
+}
+
 /* ------------------------------------------------------------------ history & backup */
 function HistoryTab({ doc, act, busy, say }: { doc: Doc; act: Act; busy: boolean; say: (t: string, bad?: boolean) => void }) {
   const file = useRef<HTMLInputElement>(null)
@@ -454,7 +513,7 @@ const CSS = `
 .admin code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#EEF1F5;padding:1px 5px;border-radius:4px;margin-right:4px}
 .center{padding:80px;text-align:center}.muted{color:var(--muted)}.small{font-size:12px}.nowrap{white-space:nowrap}.grow{flex:1}
 .top{display:flex;align-items:center;gap:18px;padding:14px 28px;background:linear-gradient(120deg,var(--navy) 0%,var(--navy2) 100%);color:#fff}
-.brand{display:flex;align-items:center;gap:12px}.brand-name{font-weight:700;font-size:17px}.brand-sub{font-size:12px;color:#C9D3E0}
+.brand{display:flex;align-items:center;gap:14px}.logo-chip{display:flex;align-items:center;background:#fff;border-radius:10px;padding:6px 10px}.logo-chip img{display:block;height:38px;width:auto}.brand-name{font-weight:700;font-size:17px}.brand-sub{font-size:12px;color:#C9D3E0}
 .site-pill{margin-left:auto;display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);padding:6px 12px;border-radius:999px;font-size:13px}
 .site-pill a{color:#fff;text-decoration:none}.dot{width:8px;height:8px;border-radius:50%;background:var(--orange)}
 .banner{margin:14px 28px 0;padding:10px 14px;border-radius:10px;background:#FFF4EC;border:1px solid #FAD3B8}.banner.bad{background:#FDECEA;border-color:#F3B9B2;color:#7A1E13}.banner ul{margin:6px 0 0;padding-left:18px}

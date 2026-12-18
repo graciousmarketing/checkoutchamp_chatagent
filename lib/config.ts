@@ -86,8 +86,8 @@ export function publicConfig(baseUrl = '') {
   const w = s.site.widget, T = BRAND_THEME
   const title = env('WIDGET_TITLE', w.title)
   const origin = env('PUBLIC_APP_URL', baseUrl).replace(/\/+$/, '')
-  const logoFallbackUrl = `${origin}${BRAND.logoPath}`
-  const logoUrl = env('WIDGET_LOGO_URL', logoFallbackUrl)
+  const logoFallbackUrl = `${origin}${BRAND.logoFallbackPath}`
+  const logoUrl = env('WIDGET_LOGO_URL', `${origin}${BRAND.logoPath}`)
   const tint = hexOrNone(env('WIDGET_LOGO_TINT', T.logoTint))
   return {
     title,

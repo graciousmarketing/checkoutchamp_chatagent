@@ -15,7 +15,9 @@ export const BRAND = {
   font: 'Inter',
   headingFont: 'Inter',
   /** Served by this app. Set WIDGET_LOGO_URL to use the exact logo file from your website instead. */
-  logoPath: '/brand/gm-mark.svg',
+  logoPath: '/brand/gm-round.webp',       // round logo: widget header, chat button, voice screen
+  logoFallbackPath: '/brand/gm-round.png',
+  wideLogoPath: '/brand/gm-logo.png',      // full "Gracious Marketing" logo: admin page and status page
 } as const
 
 /** The widget's look, in the widget's own config names. */
@@ -36,7 +38,7 @@ export const BRAND_THEME = {
   micColor: BRAND.navy,
   logoBgColor: BRAND.navy,
   logoColor: BRAND.orange,
-  launcherBg: BRAND.navy,
+  launcherBg: 'none',          // the round logo is the chat button by itself
   logoTint: 'none',            // keep the mark's own two colours
   closeButtonColor: BRAND.orange,
   startBgColor: '#FFF4EC',     // the warm peach of the website's hero
