@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CONTENT_MAX, UPLOAD_ACCEPT, UPLOAD_MAX_BYTES } from '@/lib/training-limits'
 
 /**
  * Training page for THIS deployment's site: FAQs, instructions and knowledge (drafts and published), a test chat,
@@ -9,7 +10,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
  */
 
 type EntryType = 'faq' | 'instruction' | 'knowledge'
-interface Version { title: string; content: string; tags: string[]; at: string }
+interface FileSource { name: string; size: number }
+interface Version { title: string; content: string; tags: string[]; at: string; source?: FileSource }
 interface Entry { id: string; type: EntryType; createdAt: string; live: Version | null; draft: Version | null }
 interface TestCase { id: string; question: string; include: string[]; exclude: string[]; handoff: 'yes' | 'no' | 'any'; notes: string; updatedAt: string }
 interface HistoryItem { at: string; action: string; kind: string; id: string; label: string; before: unknown }
@@ -87,20 +89,22 @@ export default function AdminPage() {
   const drafts = doc.entries.filter((e) => e.draft).length
   return (
     <Shell>
-      <header className="top">
+      <header className="top"><div className="wrap top-in">
         <div className="brand"><span className="logo-chip"><img src="/brand/gm-logo.png" alt="Gracious Marketing" width={150} height={38} /></span><div><div className="brand-name">Assistant training</div><div className="brand-sub">{site.name}</div></div></div>
         <div className="site-pill" title="This page only ever shows and changes this site's assistant.">
           <span className="dot" /> {site.id} · <a href={site.url} target="_blank" rel="noreferrer">{site.url.replace(/^https:\/\//, '')}</a>
         </div>
         <button className="ghost light" onClick={() => { sessionStorage.removeItem(TOKEN_KEY); setToken(''); setSite(null); setDoc(null) }}>Sign out</button>
-      </header>
+      </div></header>
+      <div className="wrap">
       {!storage.canSave && <div className="banner bad">Changes cannot be saved: this deployment has no Upstash Redis. Add it in Vercel → Storage, then redeploy.</div>}
       {storage.kind === 'memory' && storage.canSave && <div className="banner">Local mode: changes are kept in memory and lost when the server restarts.</div>}
-      <nav className="tabs">
+      </div>
+      <nav className="tabs"><div className="wrap tabs-in">
         {([['knowledge', `Knowledge${drafts ? ` · ${drafts} draft${drafts > 1 ? 's' : ''}` : ''}`], ['chat', 'Test chat'], ['tests', 'Tests'], ['website', 'Website content'], ['install', 'Install on website'], ['history', 'History & backup']] as const).map(([k, l]) => (
           <button key={k} className={tab === k ? 'tab on' : 'tab'} onClick={() => setTab(k)}>{l}</button>
         ))}
-      </nav>
+      </div></nav>
       <main className="body">
         {tab === 'knowledge' && <KnowledgeTab doc={doc} act={act} busy={busy} />}
         {tab === 'chat' && <ChatTab api={api} hasDrafts={drafts > 0} />}
@@ -143,11 +147,13 @@ function KnowledgeTab({ doc, act, busy }: { doc: Doc; act: Act; busy: boolean })
     .sort((a, b) => Number(!!b.draft) - Number(!!a.draft) || ((b.draft ?? b.live)?.at ?? '').localeCompare((a.draft ?? a.live)?.at ?? '')), [doc.entries, filter, q])
   const drafts = doc.entries.filter((e) => e.draft).length
   const count = (t: EntryType) => doc.entries.filter((e) => e.type === t).length
+  const liveChars = doc.entries.reduce((n, e) => n + (e.live ? e.live.title.length + e.live.content.length : 0), 0)
 
   return (
     <section>
       <div className="intro">
-        <p>What this site&apos;s assistant knows, on top of the website itself. New entries and changes start as <b>drafts</b>: try them in <i>Test chat</i> or <i>Tests</i>, then <b>publish</b> to make them live for visitors.</p>
+        <p>What this site&apos;s assistant knows, on top of the website itself. New entries and changes start as <b>drafts</b>: try them in <i>Test chat</i> or <i>Tests</i>, then <b>publish</b> to make them live for visitors. You can type an entry or upload a file (up to 25 MB) to fill it in.</p>
+        <p className="small">Published entries: {num(liveChars)} characters, about {num(Math.ceil(liveChars / 4))} tokens sent with each question (cached, so repeat questions cost about a tenth).</p>
       </div>
       <div className="bar">
         <div className="seg">
@@ -176,7 +182,8 @@ function KnowledgeTab({ doc, act, busy }: { doc: Doc; act: Act; busy: boolean })
                 <span className="muted small">{fmt(v.at)}</span>
               </div>
               <h3>{v.title}</h3>
-              <p className="content">{v.content}</p>
+              {v.source && <div className="file-chip small" title="The text came from this uploaded file">📄 {v.source.name} · {mb(v.source.size)}</div>}
+              {v.content.length > 1200 ? <details className="long"><summary><p className="content">{v.content.slice(0, 600)}…</p><span className="more"><span className="show">Show all {num(v.content.length)} characters</span><span className="hide">Show less</span></span></summary><p className="content">{v.content}</p></details> : <p className="content">{v.content}</p>}
               {e.draft && e.live && e.live.content !== e.draft.content && <details className="was"><summary>Published version</summary><b>{e.live.title}</b><p>{e.live.content}</p></details>}
               {v.tags.length > 0 && <div className="tags">{v.tags.map((t) => <span key={t}>{t}</span>)}</div>}
               <div className="actions">
@@ -194,18 +201,58 @@ function KnowledgeTab({ doc, act, busy }: { doc: Doc; act: Act; busy: boolean })
   )
 }
 
-function EntryEditor({ type, initial, onSave, onCancel, busy }: { type: EntryType; initial?: Version; onSave: (v: { title: string; content: string; tags: string[] }) => void; onCancel: () => void; busy: boolean }) {
+const mb = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+const num = (n: number) => n.toLocaleString('en-US')
+
+type EditorValue = { title: string; content: string; tags: string[]; source: FileSource | null }
+
+function EntryEditor({ type, initial, onSave, onCancel, busy }: { type: EntryType; initial?: Version; onSave: (v: EditorValue) => void; onCancel: () => void; busy: boolean }) {
   const [title, setTitle] = useState(initial?.title ?? '')
   const [content, setContent] = useState(initial?.content ?? '')
   const [tags, setTags] = useState(initial?.tags.join(', ') ?? '')
+  const [source, setSource] = useState<FileSource | null>(initial?.source ?? null)
+  const [upload, setUpload] = useState<{ state: 'reading' | 'ok' | 'error'; msg: string } | null>(null)
+  const [drag, setDrag] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
   const h = TYPE_HELP[type]
+
+  const readFile = async (file: File | undefined) => {
+    if (!file) return
+    if (file.size > UPLOAD_MAX_BYTES) { setUpload({ state: 'error', msg: `"${file.name}" is ${mb(file.size)}. Files can be up to 25 MB.` }); return }
+    setUpload({ state: 'reading', msg: `Reading "${file.name}"…` })
+    try {
+      const { readFileText } = await import('@/lib/file-text')
+      const { text, pages } = await readFileText(file)
+      const joined = content.trim() ? `${content.trim()}\n\n${text}` : text
+      const cut = joined.length > CONTENT_MAX
+      setContent(cut ? joined.slice(0, CONTENT_MAX) : joined)
+      if (!title.trim()) setTitle(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 300))
+      setSource((prev) => content.trim() && prev && prev.name !== file.name ? { name: `${prev.name}, ${file.name}`.slice(0, 200), size: prev.size + file.size } : { name: file.name, size: file.size })
+      setUpload({ state: cut ? 'error' : 'ok', msg: `${content.trim() ? 'Added' : 'Read'} ${num(text.length)} characters from "${file.name}"${pages ? ` (${pages} ${file.name.toLowerCase().endsWith('.pptx') ? 'slides' : 'pages'})` : ''}.${cut ? ` That's more than one entry can hold, so it was cut at ${num(CONTENT_MAX)} characters: split the rest into another entry.` : ' Check it below, then save.'}` })
+    } catch (e) {
+      setUpload({ state: 'error', msg: e instanceof Error ? e.message : 'The file could not be read.' })
+    } finally { if (fileRef.current) fileRef.current.value = '' }
+  }
+
+  const long = content.length > 20_000
   return (
-    <form className="editor" onSubmit={(e) => { e.preventDefault(); onSave({ title, content, tags: tags.split(',').map((t) => t.trim()).filter(Boolean) }) }}>
+    <form className="editor" onSubmit={(e) => { e.preventDefault(); onSave({ title, content, tags: tags.split(',').map((t) => t.trim()).filter(Boolean), source }) }}>
       <div className="editor-head"><span className={`type t-${type}`}>{TYPE_LABEL[type]}</span><span className="muted small">{h.hint}</span></div>
+      <div className={`drop ${drag ? 'on' : ''}`} onDragOver={(e) => { e.preventDefault(); setDrag(true) }} onDragLeave={() => setDrag(false)} onDrop={(e) => { e.preventDefault(); setDrag(false); void readFile(e.dataTransfer.files[0]) }}>
+        <input ref={fileRef} type="file" accept={UPLOAD_ACCEPT} hidden onChange={(e) => void readFile(e.target.files?.[0])} />
+        <button type="button" className="ghost" disabled={upload?.state === 'reading'} onClick={() => fileRef.current?.click()}>{upload?.state === 'reading' ? 'Reading…' : 'Upload file'}</button>
+        <span className="muted small">or drop a file here. PDF, Word (.docx), PowerPoint (.pptx), text, CSV, HTML or JSON, up to 25 MB. Its text fills in the {h.content.toLowerCase()} below; the file itself isn&apos;t stored.</span>
+      </div>
+      {upload && <div className={`upload-msg ${upload.state}`} role="status">{upload.msg}</div>}
       <label>{h.title}<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={300} autoFocus /></label>
-      <label>{h.content}<textarea value={content} onChange={(e) => setContent(e.target.value)} rows={type === 'knowledge' ? 8 : 4} maxLength={20000} /></label>
-      <label>Tags <span className="muted">(optional, comma separated)</span><input value={tags} onChange={(e) => setTags(e.target.value)} /></label>
-      <div className="actions"><button className="primary" disabled={busy || !title.trim() || !content.trim()}>Save draft</button><button type="button" className="ghost" onClick={onCancel}>Cancel</button></div>
+      <label>
+        <span className="label-row">{h.content}<span className={`muted small count ${long ? 'warn' : ''}`}>{num(content.length)} / {num(CONTENT_MAX)}</span></span>
+        <textarea value={content} onChange={(e) => setContent(e.target.value)} rows={type === 'knowledge' || content.length > 2000 ? 10 : 4} maxLength={CONTENT_MAX} />
+      </label>
+      {long && <div className="muted small">Long entries are sent with every question once published, which makes answers a little slower and costlier. Keep only what visitors need.</div>}
+      {source && <div className="source-row muted small"><span className="file-chip" title="The text came from this file">📄 {source.name} · {mb(source.size)}</span><button type="button" className="link" onClick={() => setSource(null)}>Remove file label</button></div>}
+      <label><span>Tags <span className="muted">(optional, comma separated)</span></span><input value={tags} onChange={(e) => setTags(e.target.value)} /></label>
+      <div className="actions"><button className="primary" disabled={busy || upload?.state === 'reading' || !title.trim() || !content.trim()}>Save draft</button><button type="button" className="ghost" onClick={onCancel}>Cancel</button></div>
     </form>
   )
 }
@@ -512,15 +559,35 @@ const CSS = `
 .admin a{color:var(--orange)}
 .admin code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#EEF1F5;padding:1px 5px;border-radius:4px;margin-right:4px}
 .center{padding:80px;text-align:center}.muted{color:var(--muted)}.small{font-size:12px}.nowrap{white-space:nowrap}.grow{flex:1}
-.top{display:flex;align-items:center;gap:18px;padding:14px 28px;background:linear-gradient(120deg,var(--navy) 0%,var(--navy2) 100%);color:#fff}
+.top{padding:14px 0;background:linear-gradient(120deg,var(--navy) 0%,var(--navy2) 100%);color:#fff}
 .brand{display:flex;align-items:center;gap:14px}.logo-chip{display:flex;align-items:center;background:#fff;border-radius:10px;padding:6px 10px}.logo-chip img{display:block;height:38px;width:auto}.brand-name{font-weight:700;font-size:17px}.brand-sub{font-size:12px;color:#C9D3E0}
 .site-pill{margin-left:auto;display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);padding:6px 12px;border-radius:999px;font-size:13px}
 .site-pill a{color:#fff;text-decoration:none}.dot{width:8px;height:8px;border-radius:50%;background:var(--orange)}
-.banner{margin:14px 28px 0;padding:10px 14px;border-radius:10px;background:#FFF4EC;border:1px solid #FAD3B8}.banner.bad{background:#FDECEA;border-color:#F3B9B2;color:#7A1E13}.banner ul{margin:6px 0 0;padding-left:18px}
-.tabs{display:flex;gap:4px;padding:16px 28px 0;border-bottom:1px solid var(--line);background:#fff;overflow-x:auto}
+.banner{margin:14px 0 0;padding:10px 14px;border-radius:10px;background:#FFF4EC;border:1px solid #FAD3B8}.banner.bad{background:#FDECEA;border-color:#F3B9B2;color:#7A1E13}.banner ul{margin:6px 0 0;padding-left:18px}
+.tabs{padding:16px 0 0;border-bottom:1px solid var(--line);background:#fff}
+.tabs-in{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}.tabs-in::-webkit-scrollbar{display:none}
 .tab{border:0;background:none;padding:10px 14px;font:600 14px Inter,sans-serif;color:var(--muted);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
 .tab.on{color:var(--ink);border-bottom-color:var(--orange)}
 .body{max-width:1080px;margin:0 auto;padding:22px 28px 60px}
+.wrap{max-width:1080px;margin:0 auto;padding:0 28px}
+.top-in{display:flex;align-items:center;gap:18px}
+.brand{min-width:0}
+.drop{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border:1.5px dashed #D5DDE7;border-radius:12px;padding:12px 14px;background:#FAFBFD;transition:border-color .15s,background .15s}
+.drop.on{border-color:var(--orange);background:#FFF6EF}
+.drop .muted{flex:1;min-width:220px;line-height:1.45}
+.upload-msg{font-size:13px;padding:8px 12px;border-radius:9px;background:#EEF7F1;color:#1D6B48}
+.upload-msg.reading{background:#F1F3F7;color:var(--muted)}
+.upload-msg.error{background:#FDECEA;color:var(--red)}
+.label-row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.count.warn{color:#B4500F}
+.file-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#F1F3F7;border-radius:7px;padding:2px 8px;color:var(--muted);margin:0 0 6px}
+.source-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.source-row .file-chip{margin:0}
+.link{border:0;background:none;padding:0;color:var(--orange);font:inherit;cursor:pointer;text-decoration:underline}
+.long summary{list-style:none;cursor:pointer}.long summary::-webkit-details-marker{display:none}
+.long .more{display:inline-block;margin-top:6px;font-size:13px;font-weight:600;color:var(--orange)}
+.long .hide,.long[open] .show,.long[open] summary .content{display:none}.long[open] .hide{display:inline}
+.long[open] summary{order:2}.long[open]{display:flex;flex-direction:column}
+.card h3,.content{overflow-wrap:anywhere}
 .intro p{margin:0 0 14px;color:var(--muted);max-width:760px}
 .bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .seg{display:inline-flex;background:#fff;border:1px solid var(--line);border-radius:10px;padding:3px}
@@ -570,5 +637,18 @@ button{font-family:Inter,sans-serif}
 .login h1{margin:0;font-size:22px}.login p{margin:0}.login img{margin:0 auto}.err{color:var(--red);font-size:13px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:9;max-width:90vw}
 .toast.bad{background:var(--red)}
-@media (max-width:720px){.top{flex-wrap:wrap;padding:12px 16px}.site-pill{margin-left:0}.body{padding:16px}.two{grid-template-columns:1fr}.admin .search{width:100%}.tabs{padding:8px 12px 0}}
+@media (max-width:720px){
+.wrap{padding:0 16px}.top{padding:12px 0}.top-in{flex-wrap:wrap;gap:10px 12px}
+.brand{flex:1;gap:10px}.logo-chip{padding:5px 8px}.logo-chip img{height:28px}.brand-name{font-size:15px}
+.site-pill{order:3;margin-left:0;width:100%;font-size:12px;overflow:hidden;white-space:nowrap}.site-pill a{overflow:hidden;text-overflow:ellipsis}
+.body{padding:16px 16px 48px}.two{grid-template-columns:1fr}.admin .search{width:100%}.tabs{padding:6px 0 0}.tab{padding:10px 10px;font-size:13px}
+.bar>.grow{display:none}.bar>.primary{width:100%}.seg{max-width:100%;overflow-x:auto}
+.card,.editor{padding:14px}.card-head{flex-wrap:wrap}
+.actions>button{flex:1 1 auto}
+.pages{display:block;overflow-x:auto;white-space:nowrap}
+.msg{max-width:92%}.chat-wrap{height:calc(100vh - 230px);min-height:360px}.chat{padding:12px}
+.login{margin:8vh 16px;padding:24px}
+.toast{left:16px;right:16px;transform:none;text-align:center}
+}
+@media (max-width:420px){.brand-sub{display:none}.drop>button{width:100%}}
 `

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { EntryType } from '@/sites'
 import { kvConfigured, kvRead, kvSet } from './kv'
+import { CONTENT_MAX, DOC_MAX_CHARS } from './training-limits'
 import { currentSite, siteKey } from './site'
 
 /**
@@ -14,7 +15,9 @@ import { currentSite, siteKey } from './site'
  * and is refused if it ever names another site. Without Redis (local development) it lives in memory; on Vercel, saving
  * without Redis is refused, because changes would be lost on the next cold start.
  */
-export interface Version { title: string; content: string; tags: string[]; at: string }
+/** `source` is set when the content was read from an uploaded file (only its text is kept, not the file). */
+export interface FileSource { name: string; size: number }
+export interface Version { title: string; content: string; tags: string[]; at: string; source?: FileSource }
 export interface Entry { id: string; type: EntryType; createdAt: string; live: Version | null; draft: Version | null }
 export interface TestCase {
   id: string; question: string; include: string[]; exclude: string[]; handoff: 'yes' | 'no' | 'any'; notes: string; updatedAt: string
@@ -25,7 +28,7 @@ export interface TrainingDoc { v: 1; site: string; rev: number; updatedAt: strin
 export class TrainingError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
 const TYPES: EntryType[] = ['faq', 'instruction', 'knowledge']
-const LIMITS = { entries: 500, tests: 300, history: 60, title: 300, content: 20_000, tag: 40, tags: 12, phrase: 200, phrases: 12 }
+const LIMITS = { entries: 500, tests: 300, history: 60, title: 300, content: CONTENT_MAX, tag: 40, tags: 12, phrase: 200, phrases: 12 }
 const now = () => new Date().toISOString()
 let memory: TrainingDoc | null = null
 let cache: { at: number; doc: TrainingDoc } | null = null
@@ -70,9 +73,22 @@ export async function loadTraining(fresh = false): Promise<TrainingDoc> {
   return doc
 }
 
+/** Serializes the doc, dropping the oldest history until it fits DOC_MAX_CHARS (large uploads make history heavy). */
+export function fitDoc(doc: TrainingDoc): string {
+  let json = JSON.stringify(doc)
+  if (json.length <= DOC_MAX_CHARS) return json
+  const sizes = doc.history.map((h) => JSON.stringify(h).length + 1)
+  let total = json.length
+  while (total > DOC_MAX_CHARS && doc.history.length > 1) { total -= sizes.pop()!; doc.history.pop() }
+  json = JSON.stringify(doc)
+  if (json.length > DOC_MAX_CHARS) throw new TrainingError(413, `The training data would be too large to save (${(json.length / 1e6).toFixed(1)} million characters, the limit is ${DOC_MAX_CHARS / 1e6} million). Shorten or delete some long entries first.`)
+  return json
+}
+
 async function save(doc: TrainingDoc): Promise<void> {
   if (!canSave()) throw new TrainingError(503, 'Saving needs Upstash Redis: connect it in Vercel (Storage) and redeploy. Without it, changes would be lost.')
-  if (kvConfigured() && !(await kvSet(siteKey('training'), JSON.stringify(doc)))) throw new TrainingError(502, 'Could not save. Please try again.')
+  const json = fitDoc(doc)
+  if (kvConfigured() && !(await kvSet(siteKey('training'), json))) throw new TrainingError(502, 'Could not save. Please try again.')
   if (!kvConfigured()) memory = doc
   cache = { at: Date.now(), doc }
 }
@@ -102,6 +118,8 @@ export async function applyTrainingAction(body: Record<string, unknown>): Promis
       const title = str(body.title, LIMITS.title), content = str(body.content, LIMITS.content)
       if (!title || !content) throw new TrainingError(400, 'A title (or question) and content (or answer) are both needed.')
       const v: Version = { title, content, tags: list(body.tags, LIMITS.tags, LIMITS.tag), at: now() }
+      const src = body.source as Partial<FileSource> | null | undefined
+      if (src && typeof src.name === 'string' && src.name.trim() && Number.isFinite(src.size)) v.source = { name: str(src.name, 200), size: Math.max(0, Math.round(Number(src.size))) }
       if (body.id) { const e = findEntry(body.id); logChange(doc, 'edited draft', 'entry', e.id, label(e), e); e.draft = v }
       else {
         const type = body.type as EntryType
@@ -149,7 +167,7 @@ export async function applyTrainingAction(body: Record<string, unknown>): Promis
       if (!Array.isArray(data.entries) || !Array.isArray(data.tests)) throw new TrainingError(400, 'This is not a training backup file.')
       const ver = (v: unknown): Version | null => {
         const o = v as Partial<Version> | null
-        return o && str(o.title, LIMITS.title) && str(o.content, LIMITS.content) ? { title: str(o.title, LIMITS.title), content: str(o.content, LIMITS.content), tags: list(o.tags, LIMITS.tags, LIMITS.tag), at: str(o.at, 40) || now() } : null
+        return o && str(o.title, LIMITS.title) && str(o.content, LIMITS.content) ? { title: str(o.title, LIMITS.title), content: str(o.content, LIMITS.content), tags: list(o.tags, LIMITS.tags, LIMITS.tag), at: str(o.at, 40) || now(), ...(o.source && typeof o.source.name === 'string' ? { source: { name: str(o.source.name, 200), size: Number(o.source.size) || 0 } } : {}) } : null
       }
       const entries = data.entries.slice(0, LIMITS.entries).map((e) => ({ id: str(e.id, 60) || randomUUID(), type: TYPES.includes(e.type) ? e.type : 'knowledge' as EntryType, createdAt: str(e.createdAt, 40) || now(), live: ver(e.live), draft: ver(e.draft) })).filter((e) => e.live || e.draft)
       const tests = data.tests.slice(0, LIMITS.tests).map((t) => ({ id: str(t.id, 60) || randomUUID(), question: str(t.question, 1000), include: list(t.include, LIMITS.phrases, LIMITS.phrase), exclude: list(t.exclude, LIMITS.phrases, LIMITS.phrase), handoff: (['yes', 'no', 'any'] as const).find((h) => h === t.handoff) ?? 'any', notes: str(t.notes, 500), updatedAt: str(t.updatedAt, 40) || now() })).filter((t) => t.question)

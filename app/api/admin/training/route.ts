@@ -23,7 +23,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const denied = await adminGate(req); if (denied) return denied
-  if (Number(req.headers.get('content-length') ?? 0) > 2_000_000) return Response.json({ error: 'Too large.' }, { status: 413 })
+  if (Number(req.headers.get('content-length') ?? 0) > 4_400_000) return Response.json({ error: 'Too large to send in one go (the limit is about 4 MB of text). Split it into smaller entries.' }, { status: 413 })
   let body: Record<string, unknown>
   try { body = await req.json() } catch { return Response.json({ error: 'Invalid request.' }, { status: 400 }) }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return Response.json({ error: 'Invalid request.' }, { status: 400 })

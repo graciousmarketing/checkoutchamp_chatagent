@@ -11,7 +11,7 @@ Both share the same code and the same brand: navy `#111B27`, orange `#F36B18`, t
 
 What each assistant does:
 - **Answers from its own website.** It reads its own site (sitemap or links, that host only) once a day and on demand.
-- **Answers from the team's training.** FAQs, instructions and knowledge articles are managed at `/admin`, with drafts, publishing, a test chat and a test suite.
+- **Answers from the team's training.** FAQs, instructions and knowledge articles are managed at `/admin`, with drafts, publishing, a test chat and a test suite. Any entry can be filled from an uploaded file (PDF, Word .docx, PowerPoint .pptx, text, CSV, HTML or JSON, up to 25 MB): the browser reads the text out of the file and only that text is saved (up to 100,000 characters per entry); the file itself is not stored. Scanned PDFs and images have no text to read.
 - **Turns interested visitors into leads.** The built-in contact form sends the lead by email (Resend) and/or to a webhook (CRM, Zapier, Make).
 - **Has a voice mode, free by default.** The visitor's browser listens and speaks; Azure or ElevenLabs voices are optional.
 
