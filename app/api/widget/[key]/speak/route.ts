@@ -1,3 +1,4 @@
+import { currentProfile } from '@/lib/profile'
 import { greetingToSpeech, serverVoiceReady, settings, WIDGET_PHRASES, type SpeakPhrase } from '@/lib/config'
 import { corsHeaders, gate, jsonError, preflight, rateLimited } from '@/lib/guard'
 import { serverSpeak } from '@/lib/voice'
@@ -21,7 +22,7 @@ export async function POST(req: Request, { params }: Ctx) {
   try { body = await req.json() } catch { return jsonError(400, 'invalid_json', 'Invalid request.', origin) }
   const phrase = (body as { phrase?: string } | null)?.phrase
   if (typeof body !== 'object' || !body || Object.keys(body).length !== 1 || !['greeting', 'confirmation', 'declined'].includes(String(phrase))) return jsonError(400, 'bad_phrase', 'Unknown phrase.', origin)
-  const text = (phrase === 'greeting' ? greetingToSpeech(s.greeting) : WIDGET_PHRASES[phrase as Exclude<SpeakPhrase, 'greeting'>]).slice(0, 600)
+  const text = (phrase === 'greeting' ? greetingToSpeech((await currentProfile()).greeting) : WIDGET_PHRASES[phrase as Exclude<SpeakPhrase, 'greeting'>]).slice(0, 600)
   const headers = { ...corsHeaders(origin), 'Cache-Control': 'no-store' }
   const ck = (s.voiceProvider === 'azure' ? ['azure', s.azureRegion, s.azureVoice, text] : ['elevenlabs', s.ttsModel, s.ttsVoice, text]).join('\u0000')
   const hit = cache.get(ck)

@@ -40,7 +40,7 @@ export default function AdminPage() {
   const [storage, setStorage] = useState<{ kind: string; canSave: boolean }>({ kind: '', canSave: true })
   const [doc, setDoc] = useState<Doc | null>(null)
   const [results, setResults] = useState<Record<string, TestResult>>({})
-  const [tab, setTab] = useState<'knowledge' | 'chat' | 'tests' | 'website' | 'install' | 'history'>('knowledge')
+  const [tab, setTab] = useState<'knowledge' | 'profile' | 'chat' | 'tests' | 'website' | 'install' | 'history'>('knowledge')
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -101,7 +101,7 @@ export default function AdminPage() {
       {storage.kind === 'memory' && storage.canSave && <div className="banner">Local mode: changes are kept in memory and lost when the server restarts.</div>}
       </div>
       <nav className="tabs"><div className="wrap tabs-in">
-        {([['knowledge', `Knowledge${drafts ? ` · ${drafts} draft${drafts > 1 ? 's' : ''}` : ''}`], ['chat', 'Test chat'], ['tests', 'Tests'], ['website', 'Website content'], ['install', 'Install on website'], ['history', 'History & backup']] as const).map(([k, l]) => (
+        {([['knowledge', `Knowledge${drafts ? ` · ${drafts} draft${drafts > 1 ? 's' : ''}` : ''}`], ['profile', 'Name & greeting'], ['chat', 'Test chat'], ['tests', 'Tests'], ['website', 'Website content'], ['install', 'Install on website'], ['history', 'History & backup']] as const).map(([k, l]) => (
           <button key={k} className={tab === k ? 'tab on' : 'tab'} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div></nav>
@@ -110,6 +110,7 @@ export default function AdminPage() {
         {tab === 'chat' && <ChatTab api={api} hasDrafts={drafts > 0} />}
         {tab === 'tests' && <TestsTab doc={doc} results={results} setResults={setResults} act={act} api={api} busy={busy} hasDrafts={drafts > 0} say={say} />}
         {tab === 'website' && <WebsiteTab api={api} say={say} siteUrl={site.url} />}
+        {tab === 'profile' && <ProfileTab api={api} say={say} canSave={storage.canSave} />}
         {tab === 'install' && <InstallTab api={api} say={say} siteUrl={site.url} canSave={storage.canSave} />}
         {tab === 'history' && <HistoryTab doc={doc} act={act} busy={busy} say={say} />}
       </main>
@@ -454,6 +455,92 @@ function WebsiteTab({ api, say, siteUrl }: { api: Api; say: (t: string, bad?: bo
 
 /* ------------------------------------------------------------------ install on website */
 interface KeyInfo { key: string; source: 'environment' | 'generated'; createdAt?: string; previous?: string; previousUntil?: string; allowedDomains: string[] }
+/* ------------------------------------------------------------------ name & greeting */
+interface Profile { agentName: string; companyName: string; greeting: string }
+interface ProfileInfo { profile: Profile; defaults: Profile; updatedAt?: string; limits: { agentName: number; companyName: number; greetingText: number } }
+
+const htmlText = (html: string) => { if (typeof document === 'undefined') return html; const d = document.createElement('div'); d.innerHTML = html.replace(/<br\s*\/?>/gi, ' ').replace(/<\/(p|div|li)>/gi, ' '); return (d.textContent ?? '').replace(/\s+/g, ' ').trim() }
+
+function ProfileTab({ api, say, canSave }: { api: Api; say: (t: string, bad?: boolean) => void; canSave: boolean }) {
+  const [info, setInfo] = useState<ProfileInfo | null | undefined>(undefined)
+  const [agentName, setAgentName] = useState('')
+  const [companyName, setCompanyName] = useState('')
+  const [greeting, setGreeting] = useState('')
+  const [busy, setBusy] = useState(false)
+  const editor = useRef<HTMLDivElement>(null)
+  const load = useCallback((i: ProfileInfo) => {
+    setInfo(i); setAgentName(i.profile.agentName); setCompanyName(i.profile.companyName); setGreeting(i.profile.greeting)
+    if (editor.current) editor.current.innerHTML = i.profile.greeting
+  }, [])
+  useEffect(() => { api<ProfileInfo>('/api/admin/profile').then(load).catch((e) => { setInfo(null); say((e as Error).message, true) }) }, [api, say, load])
+  useEffect(() => { if (info && editor.current && !editor.current.innerHTML) editor.current.innerHTML = greeting }, [info, greeting])
+
+  const exec = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); setGreeting(editor.current?.innerHTML ?? '') }
+  const addLink = () => {
+    const url = window.prompt('Link address (https://…, mailto:… or tel:…)', 'https://')
+    if (!url) return
+    if (!/^(https?:\/\/|mailto:|tel:)/i.test(url.trim())) { say('Links must start with https://, http://, mailto: or tel:', true); return }
+    exec('createLink', url.trim())
+  }
+  const save = async (body: Profile, msg: string) => {
+    setBusy(true)
+    try { load(await api<ProfileInfo>('/api/admin/profile', body)); say(msg) }
+    catch (e) { say((e as Error).message, true) } finally { setBusy(false) }
+  }
+  const textLen = htmlText(greeting).length
+  const max = info?.limits.greetingText ?? 600
+  const tools: Array<[string, string, () => void, string]> = [
+    ['B', 'Bold', () => exec('bold'), 'b'], ['I', 'Italic', () => exec('italic'), 'i'], ['U', 'Underline', () => exec('underline'), 'u'],
+    ['• List', 'Bulleted list', () => exec('insertUnorderedList'), ''], ['1. List', 'Numbered list', () => exec('insertOrderedList'), ''],
+    ['Link', 'Add a link to the selected text', addLink, ''], ['Unlink', 'Remove the link', () => exec('unlink'), ''], ['Clear', 'Remove formatting from the selected text', () => exec('removeFormat'), ''],
+  ]
+  return (
+    <section>
+      <div className="intro"><p>What visitors see at the top of the chat and the first message they get. Changes show on your website within about 30 seconds of saving; no new script is needed. Leave a field empty to go back to its default.</p></div>
+      {info === undefined && <p className="muted">Loading...</p>}
+      {info && (
+        <div className="profile-grid">
+          <form className="editor profile-form" onSubmit={(e) => { e.preventDefault(); void save({ agentName, companyName, greeting: editor.current?.innerHTML ?? greeting }, 'Saved. The assistant uses it on your website within about 30 seconds.') }}>
+            <label>Agent name <span className="muted">(the chat header&apos;s title; the assistant also uses it as its own name)</span>
+              <input value={agentName} maxLength={info.limits.agentName} placeholder={info.defaults.agentName} onChange={(e) => setAgentName(e.target.value)} /></label>
+            <label>Company name <span className="muted">(the line under the agent name)</span>
+              <input value={companyName} maxLength={info.limits.companyName} placeholder={info.defaults.companyName} onChange={(e) => setCompanyName(e.target.value)} /></label>
+            <div className="field">
+              <span className="label-row"><b>Greeting</b><span className={`muted small count ${textLen > max ? 'warn' : ''}`}>{textLen} / {max}</span></span>
+              <div className="rte">
+                <div className="rte-bar" role="toolbar" aria-label="Formatting">
+                  {tools.map(([label, title, fn, cls]) => <button key={title} type="button" className={`rte-btn ${cls}`} title={title} aria-label={title} onMouseDown={(e) => { e.preventDefault(); fn() }}>{label}</button>)}
+                </div>
+                <div ref={editor} className="rte-area" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label="Greeting"
+                  onInput={(e) => setGreeting((e.target as HTMLDivElement).innerHTML)}
+                  onPaste={(e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); setGreeting(editor.current?.innerHTML ?? '') }} />
+              </div>
+              <span className="muted small">Select text, then use the buttons. Ctrl/Cmd+B and Ctrl/Cmd+I work too. In voice mode the greeting is read out without formatting.</span>
+            </div>
+            <div className="actions">
+              <button className="primary" disabled={busy || !canSave || textLen > max}>Save</button>
+              <button type="button" className="ghost" disabled={busy || !canSave} onClick={() => { if (confirm('Go back to the default name, company name and greeting?')) void save({ agentName: '', companyName: '', greeting: '' }, 'Back to the defaults.') }}>Reset to defaults</button>
+              {info.updatedAt && <span className="muted small">Last saved {fmt(info.updatedAt)}</span>}
+            </div>
+          </form>
+          <div className="preview">
+            <div className="muted small preview-label">Preview</div>
+            <div className="pv-widget">
+              <div className="pv-head">
+                <span className="pv-logo"><img src="/brand/gm-logo.png" alt="" /></span>
+                <div className="pv-text"><div className="pv-name">{agentName.trim() || info.defaults.agentName}</div><div className="pv-sub">{companyName.trim() || info.defaults.companyName}</div></div>
+              </div>
+              <div className="pv-body">
+                <div className="pv-msg"><img className="pv-avatar" src="/brand/gm-mark.png" alt="" /><div className="pv-bubble" dangerouslySetInnerHTML={{ __html: greeting.trim() ? greeting : info.defaults.greeting }} /></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
 function InstallTab({ api, say, siteUrl, canSave }: { api: Api; say: (t: string, bad?: boolean) => void; siteUrl: string; canSave: boolean }) {
   const [info, setInfo] = useState<KeyInfo | null | undefined>(undefined)
   const [kind, setKind] = useState<'html' | 'next'>('html')
@@ -569,6 +656,29 @@ const CSS = `
 .tab{border:0;background:none;padding:10px 14px;font:600 14px Inter,sans-serif;color:var(--muted);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
 .tab.on{color:var(--ink);border-bottom-color:var(--orange)}
 .body{max-width:1080px;margin:0 auto;padding:22px 28px 60px}
+.profile-grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:18px;align-items:start}
+.profile-form{margin:0}
+.field{display:grid;gap:6px;font-size:13px}
+.rte{border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden}
+.rte:focus-within{outline:2px solid rgba(243,107,24,.35);border-color:var(--orange)}
+.rte-bar{display:flex;flex-wrap:wrap;gap:4px;padding:6px;border-bottom:1px solid var(--line);background:#F8FAFC}
+.rte-btn{border:1px solid transparent;background:none;border-radius:7px;padding:5px 9px;font:500 13px Inter,sans-serif;color:var(--ink);cursor:pointer;min-width:32px}
+.rte-btn:hover{background:#fff;border-color:var(--line)}
+.rte-btn.b{font-weight:800}.rte-btn.i{font-style:italic;font-family:Georgia,serif}.rte-btn.u{text-decoration:underline}
+.rte-area{min-height:120px;padding:10px 12px;font:14px/1.5 Inter,sans-serif;outline:none;overflow-wrap:anywhere}
+.rte-area ul,.rte-area ol,.pv-bubble ul,.pv-bubble ol{margin:.35em 0;padding-left:1.3em}
+.rte-area p,.pv-bubble p{margin:0 0 .5em}
+.rte-area a,.pv-bubble a{color:var(--orange)}
+.preview{position:sticky;top:12px}
+.preview-label{margin-bottom:6px}
+.pv-widget{border-radius:16px;overflow:hidden;box-shadow:0 10px 30px rgba(17,27,39,.15);background:#fff;border:1px solid var(--line)}
+.pv-head{display:flex;align-items:center;gap:12px;background:var(--navy);padding:14px 16px;color:#fff}
+.pv-logo{display:flex;background:#fff;border-radius:10px;padding:6px 9px;flex-shrink:0}.pv-logo img{height:28px;width:auto;display:block}
+.pv-text{min-width:0}.pv-name{font-weight:700;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pv-sub{font-size:13px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv-body{padding:16px;background:#fff;min-height:140px}
+.pv-msg{display:flex;gap:10px;align-items:flex-start}
+.pv-avatar{width:36px;height:36px;flex-shrink:0}
+.pv-bubble{background:#F3F5F8;border-radius:16px;border-top-left-radius:4px;padding:10px 14px;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
 .wrap{max-width:1080px;margin:0 auto;padding:0 28px}
 .top-in{display:flex;align-items:center;gap:18px}
 .brand{min-width:0}
@@ -637,6 +747,7 @@ button{font-family:Inter,sans-serif}
 .login h1{margin:0;font-size:22px}.login p{margin:0}.login img{margin:0 auto}.err{color:var(--red);font-size:13px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:9;max-width:90vw}
 .toast.bad{background:var(--red)}
+@media (max-width:900px){.profile-grid{grid-template-columns:1fr}.preview{position:static}}
 @media (max-width:720px){
 .wrap{padding:0 16px}.top{padding:12px 0}.top-in{flex-wrap:wrap;gap:10px 12px}
 .brand{flex:1;gap:10px}.logo-chip{padding:5px 8px}.logo-chip img{height:28px}.brand-name{font-size:15px}

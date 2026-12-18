@@ -11,10 +11,12 @@ import { _resetResults, checkReply } from '@/lib/evaluate'
 import { agentKnowledge } from '@/lib/knowledge'
 import { _resetTraining, type TrainingDoc } from '@/lib/training'
 import { _resetWidgetKey } from '@/lib/widget-key'
+import { _resetProfile, sanitizeGreeting } from '@/lib/profile'
+import { GET as profileGet, POST as profilePost } from '@/app/api/admin/profile/route'
 import { GET as widgetGet, POST as widgetPost } from '@/app/api/admin/widget/route'
 import { GET as widgetConfig } from '@/app/api/widget/[key]/config/route'
 
-beforeEach(() => { baseEnv({ ADMIN_TOKEN: ADMIN }); installFetchMock(); kv.clear(); state.reply = ''; _resetLimits(); _resetCrawl(); _resetTraining(); _resetResults(); _resetWidgetKey() })
+beforeEach(() => { baseEnv({ ADMIN_TOKEN: ADMIN }); installFetchMock(); kv.clear(); state.reply = ''; _resetLimits(); _resetCrawl(); _resetTraining(); _resetResults(); _resetWidgetKey(); _resetProfile() })
 
 async function load(): Promise<TrainingDoc> { return (await (await training(adminReq('/api/admin/training'))).json()).doc }
 async function act(body: Record<string, unknown>) {
@@ -232,4 +234,39 @@ test('uploaded files: long text up to the entry limit is kept with its file name
   assert.ok(saved.length <= 4_000_000, `saved data stays under the cap (${saved.length})`)
   assert.ok(doc.history.length < 46 && doc.history.length > 10, `old history trimmed (${doc.history.length} kept)`)
   assert.equal(doc.history[0].action, 'edited draft', 'the newest history is kept')
+})
+
+test('greeting formatting: keeps bold, italic, underline, lists and safe links; drops everything else', () => {
+  assert.equal(sanitizeGreeting('<b>Hi</b> <i>there</i> <u>u</u>'), '<strong>Hi</strong> <em>there</em> <u>u</u>')
+  assert.equal(sanitizeGreeting('<div>One</div><div><br></div><div>Two</div>'), '<p>One</p><p>Two</p>')
+  assert.equal(sanitizeGreeting('<ul><li>A</li><li>B</li></ul>'), '<ul><li>A</li><li>B</li></ul>')
+  assert.equal(sanitizeGreeting('<a href="https://x.com/a?b=1&c=2" onclick="evil()">x</a>'), '<a href="https://x.com/a?b=1&amp;c=2">x</a>')
+  assert.equal(sanitizeGreeting('<a href="javascript:alert(1)">x</a>'), '<a>x</a>')
+  assert.equal(sanitizeGreeting('<img src=x onerror=alert(1)>Hi<script>alert(1)</script><span style="color:red">!</span>'), 'Hi!')
+  assert.equal(sanitizeGreeting('<p class="x" style="y">5 < 6 & 7 > 3</p>'), '<p>5 &lt; 6 &amp; 7 &gt; 3</p>')
+})
+
+test('name & greeting: saved per site, shown in the widget header and greeting, used as the assistant name, reset to defaults', async () => {
+  withRedis()
+  const def = await (await profileGet(adminReq('/api/admin/profile'))).json()
+  assert.equal(def.profile.agentName, 'Gracious Marketing'); assert.equal(def.profile.companyName, 'Checkout Champ developer')
+  assert.match(def.profile.greeting, /Gracious Marketing assistant/)
+
+  const r = await profilePost(adminReq('/api/admin/profile', { agentName: '  Ava  ', companyName: 'Gracious Marketing', greeting: '<div><b>Hi, I am Ava!</b></div><div>Ask about <i>Checkout Champ</i>.</div><img src=x onerror=1>' }))
+  assert.equal(r.status, 200)
+  const saved = (await r.json()).profile
+  assert.deepEqual(saved, { agentName: 'Ava', companyName: 'Gracious Marketing', greeting: '<p><strong>Hi, I am Ava!</strong></p><p>Ask about <em>Checkout Champ</em>.</p>' })
+  assert.ok(kv.get('site:checkoutchamp:profile'), 'stored under this site\'s key')
+
+  const KEY = process.env.WIDGET_KEY!
+  const cfg = await (await widgetConfig(new Request(`https://a.vercel.app/api/widget/${KEY}/config`, { headers: { origin: 'https://checkoutchamp.graciousmarketing.com' } }), { params: Promise.resolve({ key: KEY }) })).json()
+  assert.equal(cfg.title, 'Ava'); assert.equal(cfg.agentName, 'Ava'); assert.equal(cfg.subtitle, 'Gracious Marketing'); assert.equal(cfg.greeting, saved.greeting)
+  assert.equal(cfg.headerLogoUrl, 'https://a.vercel.app/brand/gm-logo.png'); assert.equal(cfg.avatarUrl, 'https://a.vercel.app/brand/gm-mark.png')
+
+  await chat(adminReq('/api/admin/chat', { message: 'Who are you?', mode: 'live' }))
+  assert.match(JSON.stringify(lastLlmBodies.at(-1)), /Your name is Ava\./)
+
+  assert.equal((await profilePost(adminReq('/api/admin/profile', { agentName: 'A', companyName: 'B', greeting: 'x'.repeat(700) }))).status, 400, 'greeting too long')
+  const reset = (await (await profilePost(adminReq('/api/admin/profile', { agentName: '', companyName: '', greeting: '' }))).json()).profile
+  assert.deepEqual(reset, def.profile, 'empty fields go back to the defaults')
 })

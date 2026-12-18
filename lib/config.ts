@@ -18,7 +18,7 @@ export const VOICE_MODE_INSTRUCTION =
   'read it back spelled out ("j, a, n, e, at gmail dot com") and ask them to confirm, or suggest they type it in the chat box.'
 
 export function greetingToSpeech(html: string) {
-  return html.replace(/<br\s*\/?>/gi, ' ').replace(/<\/(p|div)>/gi, ' ').replace(/<[^>]*>/g, '')
+  return html.replace(/<br\s*\/?>/gi, ' ').replace(/<\/(p|div|li)>/gi, ' ').replace(/<[^>]*>/g, '')
     .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
     .replace(/\*\*|__/g, '').replace(/\s+/g, ' ').trim()
 }
@@ -108,6 +108,8 @@ export function publicConfig(baseUrl = '') {
     textColor: env('WIDGET_TEXT_COLOR', T.textColor),
     logoUrl,
     logoFallbackUrl,
+    headerLogoUrl: env('WIDGET_HEADER_LOGO_URL', `${origin}${BRAND.wideLogoPath}`),   // full logo on a white chip in the widget header
+    avatarUrl: env('WIDGET_AVATAR_URL', `${origin}${BRAND.avatarPath}`),             // GM monogram next to the assistant's messages
     logoPlain: true, // the logo is shown exactly as provided: transparent, uncropped, no tile behind it
     poweredByName: env('WIDGET_POWERED_BY_NAME', BRAND.name),
     poweredByUrl: env('WIDGET_POWERED_BY_URL', s.site.siteUrl),

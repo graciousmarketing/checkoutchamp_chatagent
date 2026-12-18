@@ -85,13 +85,18 @@
   function sanitizeInto(html, target) {
     var tpl = document.createElement("template");
     tpl.innerHTML = String(html).replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>").replace(/__([^_\n]+?)__/g, "<strong>$1</strong>");
-    var allowed = { B: 1, STRONG: 1, I: 1, EM: 1, BR: 1, P: 1, DIV: 1, SPAN: 1 };
+    var allowed = { B: 1, STRONG: 1, I: 1, EM: 1, U: 1, BR: 1, P: 1, DIV: 1, SPAN: 1, UL: 1, OL: 1, LI: 1, A: 1 };
     (function walk(nodes, into) {
       Array.prototype.forEach.call(nodes, function (node) {
         if (node.nodeType === 3) { into.appendChild(document.createTextNode(node.nodeValue || "")); return; }
         if (node.nodeType !== 1) return;
         if (!allowed[node.tagName]) { walk(node.childNodes, into); return; }
         var copy = document.createElement(node.tagName === "SPAN" ? "span" : node.tagName.toLowerCase());
+        if (node.tagName === "A") {
+          var href = String(node.getAttribute("href") || "").trim();
+          if (!/^(https?:\/\/|mailto:|tel:)/i.test(href)) { walk(node.childNodes, into); return; }
+          copy.setAttribute("href", href); copy.setAttribute("target", "_blank"); copy.setAttribute("rel", "noopener noreferrer");
+        }
         walk(node.childNodes, copy);
         into.appendChild(copy);
       });
@@ -100,7 +105,7 @@
   }
   function htmlToText(html) {
     var d = document.createElement("div");
-    sanitizeInto(String(html).replace(/<br\s*\/?>/gi, " ").replace(/<\/(p|div)>/gi, " "), d);
+    sanitizeInto(String(html).replace(/<br\s*\/?>/gi, " ").replace(/<\/(p|div|li)>/gi, " "), d);
     return (d.textContent || "").replace(/\s+/g, " ").trim();
   }
   function uuid() {
@@ -610,6 +615,9 @@
     ".avatar{width:56px;height:56px;flex-shrink:0;display:flex;align-items:center;justify-content:center}",
     ".avatar img,.avatar svg{width:56px;height:56px;display:block;border-radius:14px;object-fit:cover}",
     ".avatar.plain img{object-fit:contain;border-radius:0;background:none}",
+    ".avatar.wide{width:auto;height:auto;max-width:46%;background:#fff;border-radius:10px;padding:6px 9px}.avatar.wide img{width:auto;height:30px;max-width:100%;border-radius:0;object-fit:contain}",
+    "@media (max-width:480px){.avatar.wide img{height:20px}.avatar.wide{padding:4px 6px;max-width:40%}.header-sub{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.2}}",
+    ".bubble ul,.bubble ol{margin:.35em 0;padding-left:1.3em}.bubble li{margin:.1em 0}.bubble p{margin:0 0 .5em}.bubble p:last-child{margin-bottom:0}.bubble a{color:inherit;text-decoration:underline}",
     ".header-text{flex:1;min-width:0;position:relative;top:2px}",
     ".header-name{font-family:var(--cw-head-font,'Bebas Neue'),sans-serif;font-weight:var(--cw-head-weight,400);text-transform:var(--cw-title-case,uppercase);font-size:var(--cw-title-size);color:var(--cw-title);letter-spacing:.5px;line-height:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
     ".header-sub{font-family:var(--cw-sub-font,'DM Sans'),sans-serif;font-weight:var(--cw-sub-weight,200);font-size:var(--cw-sub-size,16px);color:var(--cw-sub-color,var(--cw-title));opacity:var(--cw-sub-opacity,.7);letter-spacing:.2px;padding-top:var(--cw-sub-gap,3px);line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
@@ -918,6 +926,8 @@
       c.sendButtonColor = hx(raw.sendButtonColor);                 // optional; empty = the header colour
       c.bubbleShadow = raw.bubbleShadow !== false;                 // false = flat message bubbles
       c.logoPlain = raw.logoPlain === true;
+      c.headerLogoUrl = typeof raw.headerLogoUrl === "string" ? safeUrl(raw.headerLogoUrl) : "";   // optional wide logo for the header, on a white chip
+      c.avatarUrl = typeof raw.avatarUrl === "string" ? safeUrl(raw.avatarUrl) : "";               // optional small icon next to the assistant's messages
       c.logoFallbackUrl = typeof raw.logoFallbackUrl === "string" ? safeUrl(raw.logoFallbackUrl) : "";   // used if the logo image fails to load                       // the logo is used exactly as given: transparent, uncropped, no tile behind it
       c.voiceAnimation = raw.voiceAnimation === "volt" ? "volt" : "classic";     // volt = ring of bars around the brand icon
       c.voiceStageColor = hx(raw.voiceStageColor); c.voiceRingColor = hx(raw.voiceRingColor); c.voiceStageColor2 = hx(raw.voiceStageColor2); c.voiceRingColor2 = hx(raw.voiceRingColor2); c.voiceDiscColor = raw.voiceDiscColor === "none" ? "none" : hx(raw.voiceDiscColor); c.voiceLogoColor = hx(raw.voiceLogoColor);
@@ -1057,10 +1067,11 @@
       $("widget").setAttribute("aria-label", cfg.title);
       $("header-name").textContent = cfg.title;
       $("header-sub").textContent = cfg.subtitle;
-      var logo = safeUrl(cfg.logoUrl);
-      $("avatar").innerHTML = logo ? '<img src="' + escapeHtml(logo) + '" alt="">' : SVG_BADGE;
-      $("avatar").classList.toggle("plain", !!(logo && cfg.logoPlain));
-      withFallback($("avatar").querySelector("img"));
+      var logo = safeUrl(cfg.logoUrl), wide = cfg.headerLogoUrl;
+      $("avatar").innerHTML = wide ? '<img src="' + escapeHtml(wide) + '" alt="">' : logo ? '<img src="' + escapeHtml(logo) + '" alt="">' : SVG_BADGE;
+      $("avatar").classList.toggle("plain", !!(!wide && logo && cfg.logoPlain));
+      $("avatar").classList.toggle("wide", !!wide);
+      if (!wide) withFallback($("avatar").querySelector("img"));
       $("start-title-" + uid).textContent = cfg.startTitle || "Hello!";
       $("start-lead").textContent = cfg.startLead ? cfg.startLead.replace(/\[\s*agent\s*name\s*\]/gi, COPY.agent) : "I'm " + COPY.agent + ", how can I help?";
       $("start-ask").textContent = "";
@@ -1271,10 +1282,10 @@
     }
     // With a plain (transparent) logo, the assistant's avatar is that logo, with no circle behind it.
     function plainAvatar(el) {
-      var url = cfg && cfg.logoPlain ? safeUrl(cfg.logoUrl) : "";
+      var url = cfg && (cfg.avatarUrl || (cfg.logoPlain ? safeUrl(cfg.logoUrl) : ""));
       if (!url || !el) return;
       el.textContent = ""; el.classList.add("plain");
-      var im = document.createElement("img"); im.src = url; im.alt = ""; withFallback(im); el.appendChild(im);
+      var im = document.createElement("img"); im.src = url; im.alt = ""; if (!cfg.avatarUrl) withFallback(im); el.appendChild(im);
     }
     function makeMsg(role) {
       var wrapper = document.createElement("div");
