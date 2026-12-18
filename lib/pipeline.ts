@@ -1,4 +1,5 @@
 import { CONTACT_HANDOFF_PROMPT, CONTACT_RULES_PROMPT, LEAD_MODE, SUPPORT_CONTACT_RULES_PROMPT, containsContactHandoff, withContactHandoff } from './contact-handoff'
+import { currentProfile } from './profile'
 import type { ToolDef, ToolRunner } from './llm'
 import { sanitizeHistory } from './history'
 import { SentenceSplitter } from './speech-chunks'
@@ -25,12 +26,13 @@ const key = (provider: 'anthropic' | 'elevenlabs') => {
   return v
 }
 
-export function systemPrompt(mode: string | undefined, instructions: string) {
+export function systemPrompt(mode: string | undefined, instructions: string, agentName = '') {
   const s = settings()
   const base = basePrompt(s.site, s.businessName, instructions)
   const rules = LEAD_MODE() === 'support' ? SUPPORT_CONTACT_RULES_PROMPT : CONTACT_RULES_PROMPT
   const today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: process.env.SITE_TIMEZONE || 'America/New_York' })
-  const full = `${base}\n\n${rules}\n\nToday is ${today}.`
+  const name = agentName.trim() && agentName.trim().toLowerCase() !== s.businessName.toLowerCase() ? `\n\nYour name is ${agentName.trim()}. Use it if you introduce yourself or are asked your name.` : ''
+  const full = `${base}${name}\n\n${rules}\n\nToday is ${today}.`
   return mode === 'voice' ? `${full}\n\n${VOICE_MODE_INSTRUCTION}` : full
 }
 
@@ -51,7 +53,7 @@ export async function runTurn(input: TurnInput, k: AgentKnowledge): Promise<Turn
   const s = settings()
   const userText = await understand(input)
   const history = sanitizeHistory(input.history)
-  const generated = await complete({ model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode, k.instructions), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference: k.reference, tools: input.tools?.defs, runTool: input.tools?.run })
+  const generated = await complete({ model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode, k.instructions, (await currentProfile()).agentName), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference: k.reference, tools: input.tools?.defs, runTool: input.tools?.run })
   const reply = withContactHandoff(generated, userText, history)
   let audio: Buffer = Buffer.alloc(0), mime = 'application/octet-stream'
   if (input.speak !== false && serverVoiceReady()) {
@@ -94,7 +96,7 @@ export async function runTurnStream(input: TurnInput, k: AgentKnowledge, emit: (
   }
   const splitter = new SentenceSplitter()
   const generated = await completeStream(
-    { model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode, k.instructions), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference: k.reference, tools: input.tools?.defs, runTool: input.tools?.run },
+    { model: s.llmModel, apiKey: key('anthropic'), system: systemPrompt(input.mode, k.instructions, (await currentProfile()).agentName), messages: [...history, { role: 'user', content: userText }], maxTokens: s.maxTokens, reference: k.reference, tools: input.tools?.defs, runTool: input.tools?.run },
     (delta) => { for (const c of splitter.push(delta)) speakChunk(c) },
   )
   for (const c of splitter.flush()) speakChunk(c)

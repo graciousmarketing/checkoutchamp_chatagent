@@ -15,9 +15,10 @@ export const BRAND = {
   font: 'Inter',
   headingFont: 'Inter',
   /** Served by this app. Set WIDGET_LOGO_URL to use the exact logo file from your website instead. */
-  logoPath: '/brand/gm-round.webp',       // round logo: widget header, chat button, voice screen
+  logoPath: '/brand/gm-round.webp',       // round logo: chat button and voice screen
   logoFallbackPath: '/brand/gm-round.png',
-  wideLogoPath: '/brand/gm-logo.png',      // full "Gracious Marketing" logo: admin page and status page
+  wideLogoPath: '/brand/gm-logo.png',      // full "Gracious Marketing" logo: widget header, admin page and status page
+  avatarPath: '/brand/gm-mark.png',        // GM monogram on a white circle: next to the assistant's messages
 } as const
 
 /** The widget's look, in the widget's own config names. */
