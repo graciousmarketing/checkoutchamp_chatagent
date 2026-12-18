@@ -212,3 +212,24 @@ test('install tab: shows the key; a new key replaces it, and the old one works o
   const sales = await (await widgetGet(adminReq('/api/admin/widget'))).json()
   assert.equal(sales.key, ENV_KEY); assert.equal(sales.source, 'environment')
 })
+
+test('uploaded files: long text up to the entry limit is kept with its file name, and old history is dropped to keep the saved data small', async () => {
+  withRedis(); _resetTraining()
+  let doc = await load()
+  const big = 'Konnektive migration step. '.repeat(3800)                        // ~100k characters, as read from an uploaded PDF
+  let r = await act({ action: 'saveDraft', rev: doc.rev, type: 'knowledge', title: 'Migration guide', content: big + 'EXTRA-TAIL', source: { name: 'migration-guide.pdf', size: 24_000_000 } })
+  assert.equal(r.status, 200); doc = r.doc
+  const e = doc.entries.find((x) => x.draft?.title === 'Migration guide')!
+  assert.equal(e.draft!.content.length, 100_000, 'cut at the entry limit')
+  assert.deepEqual(e.draft!.source, { name: 'migration-guide.pdf', size: 24_000_000 })
+  doc = (await act({ action: 'publish', rev: doc.rev, id: e.id })).doc
+  assert.equal(doc.entries.find((x) => x.id === e.id)!.live!.source!.name, 'migration-guide.pdf', 'the file name stays when published')
+  assert.ok((await agentKnowledge('live')).reference!.includes('Konnektive migration step.'))
+
+  // Many edits of a large entry: each history item keeps a full copy, so the oldest ones are dropped to stay under the size cap.
+  for (let i = 0; i < 45; i++) { r = await act({ action: 'saveDraft', rev: doc.rev, id: e.id, title: 'Migration guide', content: `${i} ${big}` }); assert.equal(r.status, 200); doc = r.doc }
+  const saved = kv.get('site:checkoutchamp:training')!
+  assert.ok(saved.length <= 4_000_000, `saved data stays under the cap (${saved.length})`)
+  assert.ok(doc.history.length < 46 && doc.history.length > 10, `old history trimmed (${doc.history.length} kept)`)
+  assert.equal(doc.history[0].action, 'edited draft', 'the newest history is kept')
+})
