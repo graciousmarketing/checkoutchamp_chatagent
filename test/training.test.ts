@@ -10,8 +10,11 @@ import { _resetCrawl } from '@/lib/crawler'
 import { _resetResults, checkReply } from '@/lib/evaluate'
 import { agentKnowledge } from '@/lib/knowledge'
 import { _resetTraining, type TrainingDoc } from '@/lib/training'
+import { _resetWidgetKey } from '@/lib/widget-key'
+import { GET as widgetGet, POST as widgetPost } from '@/app/api/admin/widget/route'
+import { GET as widgetConfig } from '@/app/api/widget/[key]/config/route'
 
-beforeEach(() => { baseEnv({ ADMIN_TOKEN: ADMIN }); installFetchMock(); kv.clear(); state.reply = ''; _resetLimits(); _resetCrawl(); _resetTraining(); _resetResults() })
+beforeEach(() => { baseEnv({ ADMIN_TOKEN: ADMIN }); installFetchMock(); kv.clear(); state.reply = ''; _resetLimits(); _resetCrawl(); _resetTraining(); _resetResults(); _resetWidgetKey() })
 
 async function load(): Promise<TrainingDoc> { return (await (await training(adminReq('/api/admin/training'))).json()).doc }
 async function act(body: Record<string, unknown>) {
@@ -179,4 +182,33 @@ test('change-driven reading: the quick check re-reads the site only when its sit
     process.env.CRON_SECRET = 'c'.repeat(20)
     assert.equal((await knowledgePost(adminReq('/api/knowledge?check=1', {}, 'c'.repeat(20)))).status, 200)
   } finally { state.salesServicesExtra = ''; state.salesServicesLastmod = '2026-01-01'; delete process.env.CRON_SECRET }
+})
+
+test('install tab: shows the key; a new key replaces it, and the old one works only for the grace period', async () => {
+  withRedis()
+  const ENV_KEY = 'pk_gracious_test_1234'
+  const cfg = (key: string) => widgetConfig(new Request(`https://a.vercel.app/api/widget/${key}/config`, { headers: { origin: 'https://checkoutchamp.graciousmarketing.com' } }), { params: Promise.resolve({ key }) })
+  assert.equal((await widgetGet(adminReq('/api/admin/widget', undefined, 'wrong'.repeat(6)))).status, 404, 'admin only')
+  let info = await (await widgetGet(adminReq('/api/admin/widget'))).json()
+  assert.equal(info.key, ENV_KEY); assert.equal(info.source, 'environment')
+
+  info = await (await widgetPost(adminReq('/api/admin/widget', { action: 'regenerate', graceDays: 7 }))).json()
+  assert.match(info.key, /^pk_checkoutchamp_[A-Za-z0-9_-]{16}$/); assert.equal(info.source, 'generated'); assert.equal(info.previous, ENV_KEY)
+  assert.equal((await cfg(info.key)).status, 200, 'the new key works')
+  assert.equal((await cfg(ENV_KEY)).status, 200, 'the old key still works during the grace period')
+  assert.ok(kv.has('site:checkoutchamp:widget-key'))
+
+  _resetWidgetKey()   // another server instance: reads the saved key
+  assert.equal((await cfg(info.key)).status, 200)
+
+  const second = await (await widgetPost(adminReq('/api/admin/widget', { action: 'regenerate', graceDays: 0 }))).json()
+  assert.notEqual(second.key, info.key); assert.equal(second.previous, undefined)
+  assert.equal((await cfg(info.key)).status, 404, 'with no grace period the old key stops at once')
+  assert.equal((await cfg(ENV_KEY)).status, 404, 'WIDGET_KEY no longer works once a key was generated')
+  assert.equal((await cfg(second.key)).status, 200)
+
+  // the other site's deployment, on the same Redis, does not pick up this key
+  baseEnv({ ADMIN_TOKEN: ADMIN, SITE_ID: 'sales' }); withRedis(); _resetWidgetKey()
+  const sales = await (await widgetGet(adminReq('/api/admin/widget'))).json()
+  assert.equal(sales.key, ENV_KEY); assert.equal(sales.source, 'environment')
 })

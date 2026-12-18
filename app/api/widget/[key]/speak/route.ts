@@ -12,7 +12,7 @@ export async function OPTIONS(req: Request, { params }: Ctx) { return preflight(
 
 /** Speaks one of the FIXED phrases (greeting, confirmation, declined). Never free text, so it cannot be used as a text-to-speech proxy. */
 export async function POST(req: Request, { params }: Ctx) {
-  const g = gate(req, (await params).key)
+  const g = await gate(req, (await params).key)
   if (!g.ok) return g.res
   const origin = g.origin
   const s = settings()

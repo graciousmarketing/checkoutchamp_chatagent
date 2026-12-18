@@ -1,13 +1,13 @@
-import { settings } from '@/lib/config'
 import { currentSite, SiteConfigError } from '@/lib/site'
+import { currentWidgetKey } from '@/lib/widget-key'
 
 export const dynamic = 'force-dynamic'
 
 /** Test page: open it after deploying to try the assistant on the deployment itself. */
-export default function Page() {
+export default async function Page() {
   let site: ReturnType<typeof currentSite> | null = null, error = ''
   try { site = currentSite() } catch (e) { if (e instanceof SiteConfigError) error = e.message; else throw e }
-  const key = site ? settings().widgetKey : ''
+  const key = site ? await currentWidgetKey() : ''
   return (
     <main style={{ maxWidth: 680, margin: '70px auto', padding: '0 22px', lineHeight: 1.6, fontFamily: 'Inter, system-ui, sans-serif', color: '#111B27' }}>
       <img src="/brand/gm-mark.svg" alt="Gracious Marketing" width={64} height={48} />

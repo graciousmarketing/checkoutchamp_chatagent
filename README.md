@@ -86,6 +86,8 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<project>.vercel.app/api/he
 - **Tests.** Each test is a visitor question, with phrases the reply must include (`a | b` = either), phrases it must not include, and whether the contact form must appear. Run one test or all of them, with drafts or published.
 - **Website content.** Shows when the website was last read, which pages, and the exact text. Select **Read the website now** after changing the site. If a page is built with JavaScript and shows little text, add its key facts as Knowledge.
 
+- **Install on website.** Shows the exact script to paste on the site (plain HTML/WordPress, or Next.js), with a Copy button. **Generate new script** makes a new key (stored in Redis, replacing `WIDGET_KEY`); choose how long the old script keeps working (none, 1, 7 or 30 days) so the website isn't left without the assistant while you update it.
+
 ### Keeping the website knowledge current, and AI costs low
 
 - **Reading the website never uses AI credits.** It is plain page downloads.

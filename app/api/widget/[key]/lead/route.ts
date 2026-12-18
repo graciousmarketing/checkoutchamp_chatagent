@@ -16,7 +16,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export async function OPTIONS(req: Request, { params }: Ctx) { return preflight(req, (await params).key) }
 
 export async function POST(req: Request, { params }: Ctx) {
-  const g = gate(req, (await params).key)
+  const g = await gate(req, (await params).key)
   if (!g.ok) return g.res
   const origin = g.origin
   const s = settings()

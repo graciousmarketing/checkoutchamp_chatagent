@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { PUBLIC_KEY_RE, settings } from './config'
 import { SiteConfigError } from './site'
+import { widgetKeyAccepted } from './widget-key'
 
 export { PUBLIC_KEY_RE }
 
@@ -41,22 +42,20 @@ export function jsonError(status: number, code: string, message: string, origin:
 }
 
 /** Resolves the request to the one configured widget, or an error response. */
-export function gate(req: Request, key: string): { ok: true; origin: string | null } | { ok: false; res: Response } {
-  let s: ReturnType<typeof settings>
-  try { s = settings() } catch (e) {
+export async function gate(req: Request, key: string): Promise<{ ok: true; origin: string | null } | { ok: false; res: Response }> {
+  try { settings() } catch (e) {
     if (e instanceof SiteConfigError) { console.error('[site]', e.message); return { ok: false, res: jsonError(503, 'site_not_configured', 'This assistant is not fully configured yet.', null) } }
     throw e
   }
-  if (!PUBLIC_KEY_RE.test(key) || !s.widgetKey || key !== s.widgetKey) return { ok: false, res: jsonError(404, 'not_found', 'Unknown widget.', null) }
+  if (!(await widgetKeyAccepted(key))) return { ok: false, res: jsonError(404, 'not_found', 'Unknown widget.', null) }
   const { ok, origin } = checkOrigin(req)
   if (!ok) return { ok: false, res: jsonError(403, 'origin_not_allowed', 'This site is not allowed to use this widget.', null) }
   return { ok: true, origin }
 }
 
-export function preflight(req: Request, key: string) {
-  let s: ReturnType<typeof settings>
-  try { s = settings() } catch { return new Response(null, { status: 503 }) }
-  if (!PUBLIC_KEY_RE.test(key) || key !== s.widgetKey) return new Response(null, { status: 404 })
+export async function preflight(req: Request, key: string) {
+  try { settings() } catch { return new Response(null, { status: 503 }) }
+  if (!(await widgetKeyAccepted(key))) return new Response(null, { status: 404 })
   const { ok, origin } = checkOrigin(req)
   return new Response(null, { status: ok ? 204 : 403, headers: ok ? corsHeaders(origin) : { Vary: 'Origin' } })
 }
